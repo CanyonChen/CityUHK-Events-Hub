@@ -53,12 +53,48 @@ function Wait-Http($Url) {
     } while ((Get-Date) -lt $until)
     throw "Service did not become ready: $Url. Logs: $RunRoot"
 }
+function Get-AvailableApiPort([int]$PreferredPort = 3000, $Existing = @()) {
+    # Existing entries are already checked by Get-OwnedProcesses (PID + start time).
+    $tracked = @($Existing | Where-Object { $_.name -eq 'api' -and $_.port -ge 1024 -and $_.port -le 65535 })
+    $listenerCommand = Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue
+    if ($tracked.Count -eq 1) {
+        $listeners = @()
+        if ($listenerCommand) { try { $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$tracked[0].port) -ErrorAction SilentlyContinue) } catch {} }
+        if (-not $listeners.Count -or $tracked[0].pid -in $listeners.OwningProcess) { return [int]$tracked[0].port }
+    }
+    $lastPort = [Math]::Min(65535, $PreferredPort + 20)
+    for ($candidate = $PreferredPort; $candidate -le $lastPort; $candidate++) {
+        $listeners = @()
+        if ($listenerCommand) { try { $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $candidate -ErrorAction SilentlyContinue) } catch {} }
+        if ($listeners.Count) {
+            $ours = @($Existing | Where-Object { $_.name -eq 'api' -and $_.pid -in $listeners.OwningProcess })
+            if ($ours.Count -eq 1) { return $candidate }
+            continue
+        }
+        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $candidate)
+        try {
+            $probe.Server.ExclusiveAddressUse = $true
+            $probe.Start()
+            return $candidate
+        } catch [Net.Sockets.SocketException] {
+            # Includes a listener hidden by permissions and Windows-reserved ports.
+        } finally { $probe.Stop() }
+    }
+    throw "No available API port in $PreferredPort-$lastPort. Other programs were left running."
+}
 function Start-App($Name, [int]$Port, $Directory, [string[]]$Arguments, $Environment, $Existing) {
     $listener = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
     if ($listener.Count) {
         $ours = @($Existing | Where-Object { $_.name -eq $Name -and $_.pid -in $listener.OwningProcess })
-        if ($ours.Count -eq 1) { return $ours[0] }
-        throw "Port $Port is occupied by another process. Nothing was stopped."
+        if ($ours.Count -ne 1) { throw "Port $Port is occupied by another process. Nothing was stopped." }
+        if (-not $Environment.ContainsKey('VITE_API_BASE') -or $ours[0].api_base -eq $Environment.VITE_API_BASE) { return $ours[0] }
+        # Restart only our verified frontend so it receives the selected API address.
+        $owned = Get-Process -Id ([int]$ours[0].pid) -ErrorAction Stop
+        if ($owned.ProcessName -ne 'node' -or $owned.StartTime.ToUniversalTime().ToString('o') -ne $ours[0].started_at) { throw 'Tracked process identity changed. Nothing was stopped.' }
+        Write-Host "Restarting project $Name frontend for the selected API address."
+        & taskkill.exe /PID ([int]$ours[0].pid) /T /F | Out-Null
+        Assert-Exit 'Could not restart the tracked project frontend.'
+        if (-not $owned.WaitForExit(5000)) { throw 'The tracked project frontend did not stop in time.' }
     }
     $saved = @{}
     try {
@@ -67,11 +103,12 @@ function Start-App($Name, [int]$Port, $Directory, [string[]]$Arguments, $Environ
             [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key], 'Process')
         }
         $process = Start-Process -FilePath $script:NodePath -ArgumentList $Arguments -WorkingDirectory $Directory -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $RunRoot "$Name.out.log") -RedirectStandardError (Join-Path $RunRoot "$Name.err.log")
-        return [PSCustomObject]@{ name=$Name; pid=$process.Id; started_at=$process.StartTime.ToUniversalTime().ToString('o') }
+        return [PSCustomObject]@{ name=$Name; pid=$process.Id; started_at=$process.StartTime.ToUniversalTime().ToString('o'); port=$Port; api_base=$Environment.VITE_API_BASE }
     } finally {
         foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
     }
 }
+
 try {
     if ($Stop) { Stop-Owned; exit 0 }
     $script:NodePath = (Get-Command node.exe -ErrorAction Stop).Source
@@ -157,16 +194,20 @@ try {
     Write-Host '4/5 Starting API and both frontends. Logs: .cache/local-run'
     $existing = @(Get-OwnedProcesses)
     $records = @($existing)
-    $apiEnv = @{ NODE_ENV='development'; HOST='127.0.0.1'; PORT='3000'; DB_HOST='127.0.0.1'; DB_PORT="$DatabasePort"; DB_USER='root'; DB_PASSWORD=$settings.password; DB_NAME=$DatabaseName; JWT_SECRET=$settings.jwt; PAYMENT_NOTIFY_SECRET=$settings.notify; PAYMENT_MODE='test' }
-    $api = Start-App 'api' 3000 (Join-Path $ProjectRoot 'server') @('src/server.js') $apiEnv $existing
+    $apiPort = Get-AvailableApiPort -Existing $existing
+    $apiBase = "http://127.0.0.1:$apiPort"
+    Write-Host "API address: $apiBase (unrelated services are preserved)."
+    $apiEnv = @{ NODE_ENV='development'; HOST='127.0.0.1'; PORT="$apiPort"; DB_HOST='127.0.0.1'; DB_PORT="$DatabasePort"; DB_USER='root'; DB_PASSWORD=$settings.password; DB_NAME=$DatabaseName; JWT_SECRET=$settings.jwt; PAYMENT_NOTIFY_SECRET=$settings.notify; PAYMENT_MODE='test' }
+    $api = Start-App 'api' $apiPort (Join-Path $ProjectRoot 'server') @('src/server.js') $apiEnv $existing
     $records = @($records | Where-Object { $_.name -ne 'api' }) + @($api); Save-Json $ProcessesPath $records
-    Wait-Http 'http://127.0.0.1:3000/health'
+    Wait-Http "$apiBase/health"
     foreach ($web in @(@{name='user';dir='web-user';port=8080},@{name='admin';dir='web-admin';port=8081})) {
-        $process = Start-App $web.name $web.port (Join-Path $ProjectRoot $web.dir) @('node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',"$($web.port)",'--strictPort') @{ VITE_API_BASE='http://127.0.0.1:3000' } $existing
+        $process = Start-App $web.name $web.port (Join-Path $ProjectRoot $web.dir) @('node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',"$($web.port)",'--strictPort') @{ VITE_API_BASE=$apiBase; API_PROXY_TARGET=$apiBase } $existing
         $records = @($records | Where-Object { $_.name -ne $web.name }) + @($process); Save-Json $ProcessesPath $records
         Wait-Http "http://127.0.0.1:$($web.port)/"
     }
     Write-Host '5/5 Ready.'
+    Write-Host "API health: $apiBase/health"
     Write-Host 'User: http://127.0.0.1:8080   Admin: http://127.0.0.1:8081'
     Write-Host 'Demo login: buyer01 / admin / checker01; password: Demo@1234'
     Write-Host 'Payments are simulated. Stop-Local.bat stops services without deleting the database.'

@@ -35,6 +35,9 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $file), [ref]$tokens, [ref]$errors) | Out-Null
             if ($errors.Count) { throw ($errors | Out-String) }
           }
+      - name: Check local API port selection
+        shell: pwsh
+        run: ./scripts/test_local_ports.ps1
       - run: python database/check_schema.py
       - run: python scripts/check_project_links.py
       - run: python -m unittest discover -s scripts -p test_sync_cap.py
