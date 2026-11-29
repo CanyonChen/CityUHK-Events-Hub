@@ -2,6 +2,7 @@
 
 const { query } = require('../db');
 const { ApiError } = require('../lib/http');
+const { appendHkDateRange } = require('../lib/date-range');
 const cfg = require('../config');
 
 const VISIBLE_SQL = "p.status IN ('PUBLISHED','SALES_PAUSED')";
@@ -155,14 +156,7 @@ async function listPerformances({ eventId, dateFrom, dateTo, salesStatus, page, 
     conds.push('p.event_id = ?');
     params.push(eventId);
   }
-  if (dateFrom) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) >= ?');
-    params.push(dateFrom);
-  }
-  if (dateTo) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) <= ?');
-    params.push(dateTo);
-  }
+  appendHkDateRange(conds, params, 'p.starts_at', dateFrom, dateTo);
   if (salesStatus === 'on_sale') {
     conds.push("p.status = 'PUBLISHED' AND UTC_TIMESTAMP(3) >= p.sale_start_at AND UTC_TIMESTAMP(3) < p.sale_end_at");
   } else if (salesStatus === 'paused') {

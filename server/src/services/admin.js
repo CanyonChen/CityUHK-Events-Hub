@@ -6,8 +6,10 @@ const { pool, query } = require('../db');
 const { ApiError } = require('../lib/http');
 const cfg = require('../config');
 const { toIso, toInt, orderNo, seatLabel } = require('../lib/format');
+const { appendHkDateRange } = require('../lib/date-range');
 const { writeAudit } = require('../lib/audit');
 const { isLateRefund } = require('../lib/refund-kind');
+const { retryTransaction } = require('../lib/retry-transaction');
 const paymentAdapter = require('./payment-adapter');
 const paymentService = require('./payments');
 
@@ -250,14 +252,7 @@ async function listAdminPerformances({ eventId, status, dateFrom, dateTo, page, 
     conds.push('p.status = ?');
     params.push(status);
   }
-  if (dateFrom) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) >= ?');
-    params.push(dateFrom);
-  }
-  if (dateTo) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) <= ?');
-    params.push(dateTo);
-  }
+  appendHkDateRange(conds, params, 'p.starts_at', dateFrom, dateTo);
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
   const from = `
     FROM performances p
@@ -269,45 +264,86 @@ async function listAdminPerformances({ eventId, status, dateFrom, dateTo, page, 
     query,
     `SELECT p.performance_id, p.event_id, p.venue_id, e.name AS event_name, v.name AS venue_name,
             p.starts_at, p.sale_start_at, p.sale_end_at, p.checkin_start_at, p.checkin_end_at,
-            p.status, p.created_at, p.published_at,
-            (SELECT COUNT(*) FROM session_seats ss WHERE ss.performance_id = p.performance_id AND ss.session_seat_status = 'AVAILABLE') AS available,
-            (SELECT COUNT(*) FROM session_seats ss WHERE ss.performance_id = p.performance_id AND ss.session_seat_status = 'HELD') AS held,
-            (SELECT COUNT(*) FROM session_seats ss WHERE ss.performance_id = p.performance_id AND ss.session_seat_status = 'SOLD') AS sold,
-            (SELECT COUNT(*) FROM session_seats ss WHERE ss.performance_id = p.performance_id AND ss.session_seat_status = 'BLOCKED') AS blocked,
-            (SELECT COUNT(*) FROM checkins c JOIN tickets t ON t.ticket_id = c.ticket_id
-              JOIN order_items oi ON oi.order_item_id = t.order_item_id
-              JOIN orders o ON o.order_id = oi.order_id
-             WHERE o.performance_id = p.performance_id) AS checked_in,
-            (SELECT MIN(pt.current_price) FROM price_tiers pt WHERE pt.performance_id = p.performance_id) AS min_price
+            p.status, p.created_at, p.published_at
        ${from}
       ORDER BY p.starts_at ASC, p.performance_id ASC
       LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
+
+  const seatMap = new Map();
+  const checkinMap = new Map();
+  const priceMap = new Map();
+  if (rows.length) {
+    const perfIds = rows.map((r) => toInt(r.performance_id));
+    const ph = perfIds.map(() => '?').join(',');
+    const [seatRows, checkinRows, priceRows] = await Promise.all([
+      q(
+        query,
+        `SELECT performance_id,
+                SUM(session_seat_status = 'AVAILABLE') AS available,
+                SUM(session_seat_status = 'HELD') AS held,
+                SUM(session_seat_status = 'SOLD') AS sold,
+                SUM(session_seat_status = 'BLOCKED') AS blocked
+           FROM session_seats
+          WHERE performance_id IN (${ph})
+          GROUP BY performance_id`,
+        perfIds
+      ),
+      q(
+        query,
+        `SELECT o.performance_id, COUNT(*) AS checked_in
+           FROM orders o
+           JOIN order_items oi ON oi.order_id = o.order_id
+           JOIN tickets t ON t.order_item_id = oi.order_item_id
+           JOIN checkins c ON c.ticket_id = t.ticket_id
+          WHERE o.performance_id IN (${ph})
+          GROUP BY o.performance_id`,
+        perfIds
+      ),
+      q(
+        query,
+        `SELECT performance_id, MIN(current_price) AS min_price
+           FROM price_tiers
+          WHERE performance_id IN (${ph})
+          GROUP BY performance_id`,
+        perfIds
+      ),
+    ]);
+    for (const s of seatRows) seatMap.set(toInt(s.performance_id), s);
+    for (const c of checkinRows) checkinMap.set(toInt(c.performance_id), toInt(c.checked_in));
+    for (const pt of priceRows) priceMap.set(toInt(pt.performance_id), pt.min_price);
+  }
+
   return {
-    items: rows.map((r) => ({
-      performance_id: toInt(r.performance_id),
-      event_id: toInt(r.event_id),
-      event_name: r.event_name,
-      venue_id: toInt(r.venue_id),
-      venue_name: r.venue_name,
-      starts_at: isoOrNull(r.starts_at),
-      sale_start_at: isoOrNull(r.sale_start_at),
-      sale_end_at: isoOrNull(r.sale_end_at),
-      checkin_start_at: isoOrNull(r.checkin_start_at),
-      checkin_end_at: isoOrNull(r.checkin_end_at),
-      status: r.status,
-      seat_counts: {
-        available: toInt(r.available),
-        held: toInt(r.held),
-        sold: toInt(r.sold),
-        blocked: toInt(r.blocked),
-      },
-      checked_in_count: toInt(r.checked_in),
-      min_price_cents: r.min_price === null ? null : toInt(r.min_price),
-      created_at: isoOrNull(r.created_at),
-      published_at: isoOrNull(r.published_at),
-    })),
+    items: rows.map((r) => {
+      const pid = toInt(r.performance_id);
+      const s = seatMap.get(pid) || {};
+      const minPrice = priceMap.has(pid) ? priceMap.get(pid) : null;
+      return {
+        performance_id: pid,
+        event_id: toInt(r.event_id),
+        event_name: r.event_name,
+        venue_id: toInt(r.venue_id),
+        venue_name: r.venue_name,
+        starts_at: isoOrNull(r.starts_at),
+        sale_start_at: isoOrNull(r.sale_start_at),
+        sale_end_at: isoOrNull(r.sale_end_at),
+        checkin_start_at: isoOrNull(r.checkin_start_at),
+        checkin_end_at: isoOrNull(r.checkin_end_at),
+        status: r.status,
+        seat_counts: {
+          available: toInt(s.available),
+          held: toInt(s.held),
+          sold: toInt(s.sold),
+          blocked: toInt(s.blocked),
+        },
+        checked_in_count: checkinMap.get(pid) || 0,
+        min_price_cents: minPrice === null ? null : toInt(minPrice),
+        created_at: isoOrNull(r.created_at),
+        published_at: isoOrNull(r.published_at),
+      };
+    }),
     page,
     page_size: pageSize,
     total: toInt(count[0] && count[0].total),
@@ -858,15 +894,19 @@ function resolveTicketCode(code) {
   }
 }
 
-async function checkin({ ticketCode, performanceId, userId, roles, requestId }) {
+async function checkinOnce({ ticketCode, performanceId, userId, roles, requestId }) {
   await assertPerformanceAccess(userId, roles, performanceId);
   const resolved = resolveTicketCode(ticketCode);
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+    // Shared lock lets multiple gate checkers verify distinct tickets for the same performance
+    // in parallel while still blocking concurrent admin changes to check-in windows (FOR UPDATE).
+    // IMPORTANT: Do not join performances inside the subsequent FOR UPDATE query, or InnoDB
+    // will attempt an S->X lock upgrade and deadlock under concurrent check-ins.
     const perfRows = await q(
       conn,
-      'SELECT performance_id, checkin_start_at, checkin_end_at, status FROM performances WHERE performance_id = ? FOR UPDATE',
+      'SELECT performance_id, starts_at, checkin_start_at, checkin_end_at, status FROM performances WHERE performance_id = ? LOCK IN SHARE MODE',
       [performanceId]
     );
     if (!perfRows.length) throw new ApiError(404, 'NOT_FOUND', 'Performance not found');
@@ -887,13 +927,12 @@ async function checkin({ ticketCode, performanceId, userId, roles, requestId }) 
     const ticket = await q(
       conn,
       `SELECT t.ticket_id, t.status, oi.order_id, o.status AS order_status, o.performance_id,
-              s.region, s.row_no, s.seat_no, p.starts_at
+              s.region, s.row_no, s.seat_no
          FROM tickets t
          JOIN order_items oi ON oi.order_item_id = t.order_item_id
          JOIN orders o ON o.order_id = oi.order_id
          JOIN session_seats ss ON ss.session_seat_id = oi.session_seat_id
          JOIN seats s ON s.seat_id = ss.seat_id
-         JOIN performances p ON p.performance_id = o.performance_id
         WHERE t.ticket_id = ? FOR UPDATE`,
       [toInt(ticketRows[0].ticket_id)]
     );
@@ -960,14 +999,7 @@ async function listCheckins({ userId, roles, performanceId, dateFrom, dateTo, pa
     conds.push('o.performance_id = ?');
     params.push(performanceId);
   }
-  if (dateFrom) {
-    conds.push('DATE(c.checked_in_at + INTERVAL 8 HOUR) >= ?');
-    params.push(dateFrom);
-  }
-  if (dateTo) {
-    conds.push('DATE(c.checked_in_at + INTERVAL 8 HOUR) <= ?');
-    params.push(dateTo);
-  }
+  appendHkDateRange(conds, params, 'c.checked_in_at', dateFrom, dateTo);
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
   const base = `
     FROM checkins c
@@ -1016,46 +1048,79 @@ async function salesStats({ performanceId, dateFrom, dateTo }) {
     conds.push('p.performance_id = ?');
     params.push(performanceId);
   }
-  if (dateFrom) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) >= ?');
-    params.push(dateFrom);
-  }
-  if (dateTo) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) <= ?');
-    params.push(dateTo);
-  }
+  appendHkDateRange(conds, params, 'p.starts_at', dateFrom, dateTo);
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+  const hasPerf = performanceId !== undefined;
+  const subParams = hasPerf
+    ? [performanceId, performanceId, performanceId, performanceId, performanceId]
+    : [];
+
+  // Single-pass grouped derived tables replace 9 correlated subqueries per performance
+  // and leverage covering indexes (idx_session_seats_status, idx_orders_performance, idx_refunds_status_order_late).
   const rows = await q(
     query,
     `SELECT p.performance_id, e.name AS event_name, v.name AS venue_name, p.starts_at, p.status,
-            (SELECT COUNT(*) FROM session_seats ss WHERE ss.performance_id = p.performance_id AND ss.session_seat_status = 'AVAILABLE') AS available,
-            (SELECT COUNT(*) FROM session_seats ss WHERE ss.performance_id = p.performance_id AND ss.session_seat_status = 'HELD') AS held,
-            (SELECT COUNT(*) FROM session_seats ss WHERE ss.performance_id = p.performance_id AND ss.session_seat_status = 'SOLD') AS sold,
-            (SELECT COUNT(*) FROM session_seats ss WHERE ss.performance_id = p.performance_id AND ss.session_seat_status = 'BLOCKED') AS blocked,
-            (SELECT COUNT(*) FROM tickets t JOIN order_items oi ON oi.order_item_id = t.order_item_id
-              JOIN orders o ON o.order_id = oi.order_id
-             WHERE o.performance_id = p.performance_id AND o.status IN ('PAID','REFUND_PENDING','REFUNDED')
-               AND t.status <> 'VOID') AS tickets_sold,
-            (SELECT COUNT(*) FROM checkins c JOIN tickets t ON t.ticket_id = c.ticket_id
-              JOIN order_items oi ON oi.order_item_id = t.order_item_id
-              JOIN orders o ON o.order_id = oi.order_id
-             WHERE o.performance_id = p.performance_id) AS checked_in,
-            (SELECT IFNULL(SUM(o.total_amount),0) FROM orders o
-             WHERE o.performance_id = p.performance_id AND o.status IN ('PAID','REFUND_PENDING','REFUNDED')) AS gross,
-            (SELECT IFNULL(SUM(r.amount),0) FROM refunds r JOIN orders o ON o.order_id = r.order_id
-             WHERE o.performance_id = p.performance_id AND r.status = 'SUCCEEDED'
-               AND NOT (o.status IN ('EXPIRED','CANCELLED') OR r.idempotency_key = CONCAT('late-', r.payment_attempt_id)
-                 OR r.idempotency_key LIKE CONCAT('late-', r.payment_attempt_id, ':retry:%'))) AS refunded,
-            (SELECT IFNULL(SUM(r.amount),0) FROM refunds r JOIN orders o ON o.order_id = r.order_id
-             WHERE o.performance_id = p.performance_id AND r.status = 'SUCCEEDED'
-               AND (o.status IN ('EXPIRED','CANCELLED') OR r.idempotency_key = CONCAT('late-', r.payment_attempt_id)
-                 OR r.idempotency_key LIKE CONCAT('late-', r.payment_attempt_id, ':retry:%'))) AS excess_refunded
+            IFNULL(ss_agg.available, 0) AS available,
+            IFNULL(ss_agg.held, 0) AS held,
+            IFNULL(ss_agg.sold, 0) AS sold,
+            IFNULL(ss_agg.blocked, 0) AS blocked,
+            IFNULL(t_agg.tickets_sold, 0) AS tickets_sold,
+            IFNULL(c_agg.checked_in, 0) AS checked_in,
+            IFNULL(o_agg.gross, 0) AS gross,
+            IFNULL(r_agg.refunded, 0) AS refunded,
+            IFNULL(r_agg.excess_refunded, 0) AS excess_refunded
        FROM performances p
        JOIN events e ON e.event_id = p.event_id
        JOIN venues v ON v.venue_id = p.venue_id
+       LEFT JOIN (
+         SELECT performance_id,
+                SUM(session_seat_status = 'AVAILABLE') AS available,
+                SUM(session_seat_status = 'HELD') AS held,
+                SUM(session_seat_status = 'SOLD') AS sold,
+                SUM(session_seat_status = 'BLOCKED') AS blocked
+           FROM session_seats
+          ${hasPerf ? 'WHERE performance_id = ?' : ''}
+          GROUP BY performance_id
+       ) ss_agg ON ss_agg.performance_id = p.performance_id
+       LEFT JOIN (
+         SELECT o.performance_id, COUNT(*) AS tickets_sold
+           FROM orders o
+           JOIN order_items oi ON oi.order_id = o.order_id
+           JOIN tickets t ON t.order_item_id = oi.order_item_id
+          WHERE o.status IN ('PAID','REFUND_PENDING','REFUNDED')
+            AND t.status <> 'VOID'
+            ${hasPerf ? 'AND o.performance_id = ?' : ''}
+          GROUP BY o.performance_id
+       ) t_agg ON t_agg.performance_id = p.performance_id
+       LEFT JOIN (
+         SELECT o.performance_id, COUNT(*) AS checked_in
+           FROM checkins c
+           JOIN tickets t ON t.ticket_id = c.ticket_id
+           JOIN order_items oi ON oi.order_item_id = t.order_item_id
+           JOIN orders o ON o.order_id = oi.order_id
+          ${hasPerf ? 'WHERE o.performance_id = ?' : ''}
+          GROUP BY o.performance_id
+       ) c_agg ON c_agg.performance_id = p.performance_id
+       LEFT JOIN (
+         SELECT performance_id, IFNULL(SUM(total_amount), 0) AS gross
+           FROM orders
+          WHERE status IN ('PAID','REFUND_PENDING','REFUNDED')
+            ${hasPerf ? 'AND performance_id = ?' : ''}
+          GROUP BY performance_id
+       ) o_agg ON o_agg.performance_id = p.performance_id
+       LEFT JOIN (
+         SELECT o.performance_id,
+                IFNULL(SUM(CASE WHEN o.status IN ('EXPIRED','CANCELLED') OR r.is_late_refund = 1 THEN 0 ELSE r.amount END), 0) AS refunded,
+                IFNULL(SUM(CASE WHEN o.status IN ('EXPIRED','CANCELLED') OR r.is_late_refund = 1 THEN r.amount ELSE 0 END), 0) AS excess_refunded
+           FROM refunds r
+           JOIN orders o ON o.order_id = r.order_id
+          WHERE r.status = 'SUCCEEDED'
+            ${hasPerf ? 'AND o.performance_id = ?' : ''}
+          GROUP BY o.performance_id
+       ) r_agg ON r_agg.performance_id = p.performance_id
        ${where}
       ORDER BY p.starts_at ASC, p.performance_id ASC`,
-    params
+    [...subParams, ...params]
   );
   const items = rows.map((r) => ({
     performance_id: toInt(r.performance_id),
@@ -1186,46 +1251,72 @@ async function regionOccupancy(performanceId) {
 async function adminOrders({ status, performanceId, dateFrom, dateTo, keyword, page, pageSize, offset }) {
   const conds = [];
   const params = [];
+  let needUsers = false;
+  let needPerformances = false;
+
   if (status) {
     if (!['PENDING_PAYMENT','PAID','CANCELLED','EXPIRED','REFUND_PENDING','REFUNDED'].includes(status)) throw bad('status');
     conds.push('o.status = ?');
     params.push(status);
   }
   if (performanceId !== undefined) { conds.push('o.performance_id = ?'); params.push(performanceId); }
-  if (dateFrom) { conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) >= ?'); params.push(dateFrom); }
-  if (dateTo) { conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) <= ?'); params.push(dateTo); }
+  if (dateFrom || dateTo) {
+    needPerformances = true;
+    appendHkDateRange(conds, params, 'p.starts_at', dateFrom, dateTo);
+  }
   if (keyword) {
     const tix = /^TIX-\d{8}-(\d{6})$/.exec(keyword);
     if (tix) {
       conds.push('o.order_id = ?');
       params.push(Number(tix[1]));
     } else {
+      needUsers = true;
       conds.push('(u.user_name LIKE ? OR IFNULL(u.display_name,\'\') LIKE ?)');
       const like = `%${keyword}%`;
       params.push(like, like);
     }
   }
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-  const base = `
+  // Minimal filter FROM clause + deferred join:
+  // Avoid joining users/performances/events/venues before LIMIT/OFFSET so MariaDB uses
+  // idx_orders_status_created in index order instead of driving from venues/events with filesort.
+  const filterFrom = `
     FROM orders o
-    JOIN users u ON u.user_id = o.user_id
-    JOIN performances p ON p.performance_id = o.performance_id
-    JOIN events e ON e.event_id = p.event_id
-    JOIN venues v ON v.venue_id = p.venue_id
+    ${needUsers ? 'JOIN users u ON u.user_id = o.user_id' : ''}
+    ${needPerformances ? 'JOIN performances p ON p.performance_id = o.performance_id' : ''}
     ${where}`;
-  const count = await q(query, `SELECT COUNT(*) AS total ${base}`, params);
-  const rows = await q(
-    query,
-    `SELECT o.order_id, o.created_at, o.status, o.total_amount, o.currency,
-            o.performance_id, u.user_name, u.display_name,
-            e.name AS event_name, v.name AS venue_name, p.starts_at,
-            (SELECT pa.result FROM payment_attempts pa WHERE pa.order_id = o.order_id ORDER BY pa.attempt_id DESC LIMIT 1) AS payment_result,
-            (SELECT r.status FROM refunds r WHERE r.order_id = o.order_id ORDER BY r.refund_id DESC LIMIT 1) AS refund_status
-       ${base}
-      ORDER BY o.created_at DESC, o.order_id DESC
-      LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
-  );
+
+  const [count, pageIds] = await Promise.all([
+    q(query, `SELECT COUNT(*) AS total ${filterFrom}`, params),
+    q(
+      query,
+      `SELECT o.order_id ${filterFrom}
+        ORDER BY o.created_at DESC, o.order_id DESC
+        LIMIT ? OFFSET ?`,
+      [...params, pageSize, offset]
+    ),
+  ]);
+
+  let rows = [];
+  if (pageIds.length) {
+    const ids = pageIds.map((r) => toInt(r.order_id));
+    rows = await q(
+      query,
+      `SELECT o.order_id, o.created_at, o.status, o.total_amount, o.currency,
+              o.performance_id, u.user_name, u.display_name,
+              e.name AS event_name, v.name AS venue_name, p.starts_at,
+              (SELECT pa.result FROM payment_attempts pa WHERE pa.order_id = o.order_id ORDER BY pa.attempt_id DESC LIMIT 1) AS payment_result,
+              (SELECT r.status FROM refunds r WHERE r.order_id = o.order_id ORDER BY r.refund_id DESC LIMIT 1) AS refund_status
+         FROM orders o
+         JOIN users u ON u.user_id = o.user_id
+         JOIN performances p ON p.performance_id = o.performance_id
+         JOIN events e ON e.event_id = p.event_id
+         JOIN venues v ON v.venue_id = p.venue_id
+        WHERE o.order_id IN (${ids.map(() => '?').join(',')})
+        ORDER BY o.created_at DESC, o.order_id DESC`,
+      ids
+    );
+  }
   return {
     items: rows.map((r) => ({
       order_id: toInt(r.order_id),
@@ -1286,60 +1377,103 @@ async function listRefunds({ status, orderId, page, pageSize, offset }) {
 }
 
 async function paymentExceptions({ type, page, pageSize, offset }) {
-  const attemptRows = await q(
-    query,
-    `SELECT pa.attempt_id, pa.amount, pa.currency, pa.result, pa.handling_category,
-            pa.created_at, pa.updated_at, o.order_id, o.created_at AS order_created_at, o.status AS order_status
-       FROM payment_attempts pa JOIN orders o ON o.order_id = pa.order_id`
-  );
-  const noticeRows = await q(
-    query,
-    `SELECT pn.notice_id, pn.notification_id, pn.processed_result, pn.processed_at, pn.received_at AS created_at,
-            pa.attempt_id, pa.amount, o.order_id, o.created_at AS order_created_at
-       FROM payment_notifications pn
-       JOIN payment_attempts pa ON pa.attempt_id = pn.payment_attempt_id
-       JOIN orders o ON o.order_id = pa.order_id`
-  );
-  const items = [];
-  for (const a of attemptRows) {
-    if (a.handling_category === 'AWAITING_REFUND') {
-      items.push({
-        type: 'late', payment_id: toInt(a.attempt_id),
-        order_no: orderNo(toInt(a.order_id), a.order_created_at),
-        amount_cents: toInt(a.amount), reason: 'LATE_PAYMENT',
-        created_at: isoOrNull(a.created_at), last_checked_at: isoOrNull(a.updated_at),
-      });
-    }
-    if (a.result === 'FAILED') {
-      items.push({
-        type: 'unknown', payment_id: toInt(a.attempt_id),
-        order_no: orderNo(toInt(a.order_id), a.order_created_at),
-        amount_cents: toInt(a.amount), reason: 'PAYMENT_FAILED_OR_UNKNOWN',
-        created_at: isoOrNull(a.created_at), last_checked_at: isoOrNull(a.updated_at),
-      });
-    }
+  // Push filtering, ordering, counting and pagination into SQL using indexed predicates
+  // instead of loading entire payment_attempts + payment_notifications tables into Node memory.
+  const branches = [];
+  const countBranches = [];
+
+  if (!type || type === 'late') {
+    branches.push(`
+      SELECT 'late' AS type,
+             pa.attempt_id AS payment_id,
+             o.order_id,
+             o.created_at AS order_created_at,
+             pa.amount AS amount_cents,
+             'LATE_PAYMENT' AS reason,
+             pa.created_at AS created_at,
+             pa.updated_at AS last_checked_at
+        FROM payment_attempts pa
+        JOIN orders o ON o.order_id = pa.order_id
+       WHERE pa.handling_category = 'AWAITING_REFUND'`);
+    countBranches.push("SELECT COUNT(*) AS n FROM payment_attempts WHERE handling_category = 'AWAITING_REFUND'");
   }
-  for (const n of noticeRows) {
-    if (n.processed_result === 'REJECTED') {
-      items.push({
-        type: 'mismatch', payment_id: toInt(n.attempt_id),
-        order_no: orderNo(toInt(n.order_id), n.order_created_at),
-        amount_cents: toInt(n.amount), reason: `NOTIFICATION_${n.notification_id}_REJECTED`,
-        created_at: isoOrNull(n.created_at), last_checked_at: isoOrNull(n.processed_at),
-      });
-    } else if (n.processed_result === 'PENDING') {
-      items.push({
-        type: 'unprocessed', payment_id: toInt(n.attempt_id),
-        order_no: orderNo(toInt(n.order_id), n.order_created_at),
-        amount_cents: toInt(n.amount), reason: `NOTIFICATION_${n.notification_id}_PENDING`,
-        created_at: isoOrNull(n.created_at), last_checked_at: isoOrNull(n.processed_at),
-      });
-    }
+  if (!type || type === 'unknown') {
+    branches.push(`
+      SELECT 'unknown' AS type,
+             pa.attempt_id AS payment_id,
+             o.order_id,
+             o.created_at AS order_created_at,
+             pa.amount AS amount_cents,
+             'PAYMENT_FAILED_OR_UNKNOWN' AS reason,
+             pa.created_at AS created_at,
+             pa.updated_at AS last_checked_at
+        FROM payment_attempts pa
+        JOIN orders o ON o.order_id = pa.order_id
+       WHERE pa.result = 'FAILED'`);
+    countBranches.push("SELECT COUNT(*) AS n FROM payment_attempts WHERE result = 'FAILED'");
   }
-  const filtered = type ? items.filter((x) => x.type === type) : items;
-  filtered.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-  const total = filtered.length;
-  return { items: filtered.slice(offset, offset + pageSize), page, page_size: pageSize, total };
+  if (!type || type === 'mismatch') {
+    branches.push(`
+      SELECT 'mismatch' AS type,
+             pa.attempt_id AS payment_id,
+             o.order_id,
+             o.created_at AS order_created_at,
+             pa.amount AS amount_cents,
+             CONCAT('NOTIFICATION_', pn.notification_id, '_REJECTED') AS reason,
+             pn.received_at AS created_at,
+             pn.processed_at AS last_checked_at
+        FROM payment_notifications pn
+        JOIN payment_attempts pa ON pa.attempt_id = pn.payment_attempt_id
+        JOIN orders o ON o.order_id = pa.order_id
+       WHERE pn.processed_result = 'REJECTED'`);
+    countBranches.push("SELECT COUNT(*) AS n FROM payment_notifications WHERE processed_result = 'REJECTED'");
+  }
+  if (!type || type === 'unprocessed') {
+    branches.push(`
+      SELECT 'unprocessed' AS type,
+             pa.attempt_id AS payment_id,
+             o.order_id,
+             o.created_at AS order_created_at,
+             pa.amount AS amount_cents,
+             CONCAT('NOTIFICATION_', pn.notification_id, '_PENDING') AS reason,
+             pn.received_at AS created_at,
+             pn.processed_at AS last_checked_at
+        FROM payment_notifications pn
+        JOIN payment_attempts pa ON pa.attempt_id = pn.payment_attempt_id
+        JOIN orders o ON o.order_id = pa.order_id
+       WHERE pn.processed_result = 'PENDING'`);
+    countBranches.push("SELECT COUNT(*) AS n FROM payment_notifications WHERE processed_result = 'PENDING'");
+  }
+
+  if (!branches.length) {
+    return { items: [], page, page_size: pageSize, total: 0 };
+  }
+
+  const [countRows, rows] = await Promise.all([
+    q(query, `SELECT SUM(n) AS total FROM (${countBranches.join(' UNION ALL ')}) c`),
+    q(
+      query,
+      `SELECT * FROM (${branches.join(' UNION ALL ')}) u
+        ORDER BY u.created_at DESC, u.payment_id DESC
+        LIMIT ? OFFSET ?`,
+      [pageSize, offset]
+    ),
+  ]);
+
+  return {
+    items: rows.map((r) => ({
+      type: r.type,
+      payment_id: toInt(r.payment_id),
+      order_no: orderNo(toInt(r.order_id), r.order_created_at),
+      amount_cents: toInt(r.amount_cents),
+      reason: r.reason,
+      created_at: isoOrNull(r.created_at),
+      last_checked_at: isoOrNull(r.last_checked_at),
+    })),
+    page,
+    page_size: pageSize,
+    total: toInt(countRows[0] && countRows[0].total),
+  };
 }
 
 async function reconcilePayment({ paymentId, requestId, actorId }) {
@@ -1365,8 +1499,7 @@ async function auditLogs({ objectType, objectId, action, dateFrom, dateTo, page,
   }
   if (objectId !== undefined) { conds.push('a.object_id = ?'); params.push(objectId); }
   if (action) { conds.push('a.action = ?'); params.push(action); }
-  if (dateFrom) { conds.push('DATE(a.occurred_at + INTERVAL 8 HOUR) >= ?'); params.push(dateFrom); }
-  if (dateTo) { conds.push('DATE(a.occurred_at + INTERVAL 8 HOUR) <= ?'); params.push(dateTo); }
+  appendHkDateRange(conds, params, 'a.occurred_at', dateFrom, dateTo);
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
   const base = `FROM audit_logs a LEFT JOIN users u ON u.user_id = a.actor_id ${where}`;
   const count = await q(query, `SELECT COUNT(*) AS total ${base}`, params);
@@ -1400,6 +1533,6 @@ module.exports = {
   listAdminEvents, createEvent, updateEvent,
   listAdminPerformances, getAdminPerformance, createPerformance, updatePerformance, publishPerformance, setSales,
   updatePriceTiers, setSessionSeatStatus, bulkSetSeatStatus,
-  checkerPerformances, checkin, listCheckins,
+  checkerPerformances, checkin: (args) => retryTransaction(() => checkinOnce(args)), listCheckins,
   salesStats, regionOccupancy, adminOrders, listRefunds, paymentExceptions, reconcilePayment, auditLogs,
 };

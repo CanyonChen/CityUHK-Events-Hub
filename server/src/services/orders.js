@@ -5,6 +5,7 @@ const { pool, query } = require('../db');
 const { ApiError } = require('../lib/http');
 const cfg = require('../config');
 const { toIso, toInt, orderNo, seatLabel } = require('../lib/format');
+const { appendHkDateRange } = require('../lib/date-range');
 const { writeAudit } = require('../lib/audit');
 const { issueTickets } = require('./ticket-issuance');
 const { sellHeldSeats, releaseSoldSeats } = require('./inventory');
@@ -213,7 +214,36 @@ function startExpiryWorker() {
   return timer;
 }
 
-async function createOrder({ userId, performanceId, seatIds, key, requestId }) {
+/**
+ * Targeted lazy expiry for the order-creation hot path: only inspects the caller's
+ * own expired pending orders for this performance and any expired holds on the
+ * specifically requested seats. Global sweeps stay in the 10-second background worker.
+ */
+async function expireTargetedForOrder({ userId, performanceId, seatIds }) {
+  const placeholders = seatIds.map(() => '?').join(',');
+  const rows = await q(
+    query,
+    `SELECT order_id FROM orders
+      WHERE user_id = ? AND performance_id = ? AND status = 'PENDING_PAYMENT'
+        AND expires_at <= UTC_TIMESTAMP(3)
+     UNION
+     SELECT o.order_id
+       FROM session_seats ss
+       JOIN orders o ON o.order_id = ss.holder_order_id
+      WHERE ss.session_seat_id IN (${placeholders})
+        AND ss.session_seat_status = 'HELD'
+        AND o.status = 'PENDING_PAYMENT'
+        AND o.expires_at <= UTC_TIMESTAMP(3)`,
+    [userId, performanceId, ...seatIds]
+  );
+  let count = 0;
+  for (const row of rows) {
+    if (await expireOne(toInt(row.order_id))) count += 1;
+  }
+  return count;
+}
+
+async function createOrderOnce({ userId, performanceId, seatIds, key, requestId }) {
   const requestHash = hashRequest(performanceId, seatIds);
 
   const existing = await q(
@@ -228,7 +258,7 @@ async function createOrder({ userId, performanceId, seatIds, key, requestId }) {
     return { replayed: true, order: await loadOrder(query, existing[0].order_id) };
   }
 
-  await expireDueOrders();
+  await expireTargetedForOrder({ userId, performanceId, seatIds });
 
   const conn = await pool.getConnection();
   try {
@@ -270,10 +300,12 @@ async function createOrder({ userId, performanceId, seatIds, key, requestId }) {
       });
     }
 
+    // Shared lock allows concurrent buyers of distinct seats on the same performance to proceed
+    // in parallel while still blocking concurrent admin mutations (which take FOR UPDATE).
     const perfRows = await q(
       conn,
       `SELECT performance_id, status, sale_start_at, sale_end_at
-         FROM performances WHERE performance_id = ? FOR UPDATE`,
+         FROM performances WHERE performance_id = ? LOCK IN SHARE MODE`,
       [performanceId]
     );
     if (!perfRows.length) throw new ApiError(404, 'NOT_FOUND', 'Performance not found');
@@ -294,6 +326,7 @@ async function createOrder({ userId, performanceId, seatIds, key, requestId }) {
          FROM session_seats ss
          JOIN price_tiers pt ON pt.tier_id = ss.tier_id
         WHERE ss.performance_id = ? AND ss.session_seat_id IN (${placeholders})
+        ORDER BY ss.session_seat_id ASC
         FOR UPDATE`,
       [performanceId, ...seatIds]
     );
@@ -342,14 +375,18 @@ async function createOrder({ userId, performanceId, seatIds, key, requestId }) {
       seats.flatMap((s) => [orderId, toInt(s.session_seat_id), toInt(s.current_price)])
     );
 
-    for (const seat of seats) {
-      await q(
-        conn,
-        `UPDATE session_seats
-            SET session_seat_status = 'HELD', holder_order_id = ?, hold_expires_at = ?
-          WHERE session_seat_id = ? AND session_seat_status = 'AVAILABLE'`,
-        [orderId, created.expires_at, toInt(seat.session_seat_id)]
-      );
+    // Single batch conditional update replaces per-seat round-trips and enforces atomic seat count.
+    const lockedSeatIds = seats.map((s) => toInt(s.session_seat_id));
+    const seatUpdate = await q(
+      conn,
+      `UPDATE session_seats
+          SET session_seat_status = 'HELD', holder_order_id = ?, hold_expires_at = ?
+        WHERE session_seat_id IN (${lockedSeatIds.map(() => '?').join(',')})
+          AND session_seat_status = 'AVAILABLE'`,
+      [orderId, created.expires_at, ...lockedSeatIds]
+    );
+    if ((seatUpdate.affectedRows || 0) !== seats.length) {
+      throw new ApiError(409, 'SEAT_UNAVAILABLE', 'The selected seat is already held or sold');
     }
 
     await writeAudit(conn, {
@@ -387,13 +424,14 @@ async function createOrder({ userId, performanceId, seatIds, key, requestId }) {
 }
 
 async function getOrderForViewer(orderId, viewer) {
-  const order = await loadOrder(query, orderId);
-  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found');
   const row = await q(query, 'SELECT user_id FROM orders WHERE order_id = ?', [orderId]);
+  if (!row.length) throw new ApiError(404, 'NOT_FOUND', 'Order not found');
   const isAdmin = (viewer.roles || []).includes('ADMIN');
   if (!isAdmin && toInt(row[0].user_id) !== viewer.userId) {
     throw new ApiError(403, 'FORBIDDEN', 'You cannot view this order');
   }
+  const order = await loadOrder(query, orderId);
+  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found');
   return order;
 }
 
@@ -404,14 +442,7 @@ async function listOrders({ userId, status, dateFrom, dateTo, page, pageSize, of
     conds.push('o.status = ?');
     params.push(status);
   }
-  if (dateFrom) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) >= ?');
-    params.push(dateFrom);
-  }
-  if (dateTo) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) <= ?');
-    params.push(dateTo);
-  }
+  appendHkDateRange(conds, params, 'p.starts_at', dateFrom, dateTo);
   const where = `WHERE ${conds.join(' AND ')}`;
   const base = `
     FROM orders o
@@ -564,7 +595,7 @@ async function confirmFreeOrderOnce({ orderId, userId, requestId }) {
 }
 
 module.exports = {
-  createOrder,
+  createOrder: (args) => retryTransaction(() => createOrderOnce(args)),
   getOrderForViewer,
   listOrders,
   cancelOrder: args => retryTransaction(() => cancelOrderOnce(args)),
