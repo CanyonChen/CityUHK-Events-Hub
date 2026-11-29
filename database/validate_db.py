@@ -1,5 +1,6 @@
 """Clear a local ticketing database and run constraint tests against its schema."""
 import argparse
+import os
 import subprocess
 import sys
 from mysql_client import find_mysql
@@ -8,14 +9,17 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--database", default="ticketing_system", help="Database whose tables will be cleared (default: %(default)s)")
 DB = parser.parse_args().database
 MYSQL = find_mysql()
-BASE = [MYSQL, "-u", "root", "-h", "127.0.0.1", "-P", "3306",
+BASE = [MYSQL, "-u", os.environ.get("DB_USER", "root"), "-h", os.environ.get("DB_HOST", "127.0.0.1"), "-P", os.environ.get("DB_PORT", "3306"),
         "--default-character-set=utf8mb4"]
 SQL_MODE = "STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
 
 
 def run(sql):
+    env = os.environ.copy()
+    if env.get("DB_PASSWORD"):
+        env["MYSQL_PWD"] = env["DB_PASSWORD"]
     p = subprocess.run(BASE + ["--database", DB, "-e", f"SET SESSION sql_mode='{SQL_MODE}'; {sql}"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
@@ -90,6 +94,11 @@ negatives = [
     ("Negative price rejected (CHECK)", "INSERT INTO price_tiers (performance_id,tier_name,current_price,currency) VALUES (1,'NEG',-1,'HKD');"),
     ("Notification without receive time rejected (NOT NULL)", "INSERT INTO payment_notifications (source,notification_id,payment_attempt_id,processed_result) VALUES ('test','n2',1,'APPLIED');"),
     ("Invalid order status rejected (CHECK)", "UPDATE orders SET status='UNKNOWN' WHERE order_id=1;"),
+    ("Second PENDING payment attempt for same order rejected (generated-column uniqueness)", "INSERT INTO payment_attempts (order_id,payment_ref,amount,currency,result) VALUES (1,'ref2',20000,'HKD','PENDING');"),
+    ("Cross-performance price tier on session_seats rejected (composite FK)",
+     "INSERT INTO performances (event_id,venue_id,starts_at,sale_start_at,sale_end_at,checkin_start_at,checkin_end_at,status) "
+     "VALUES (1,1,'2026-12-03 19:30:00','2026-11-20 10:00:00','2026-12-03 19:00:00','2026-12-03 19:00:00','2026-12-03 20:00:00','PUBLISHED'); "
+     "INSERT INTO session_seats (performance_id,seat_id,tier_id,session_seat_status) VALUES (LAST_INSERT_ID(),1,1,'AVAILABLE');"),
 ]
 for label, sql in negatives:
     results.append(check(label, sql, False))
