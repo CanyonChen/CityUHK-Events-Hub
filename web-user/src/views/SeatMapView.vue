@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { createOrder, getPerformance, getSeatRecommendations, getSeats } from '../api';
 import { session } from '../auth';
@@ -59,31 +59,221 @@ const totalLabel = computed(() => money(total.value, performance.value?.currency
 const maxSeats = computed(() => performance.value?.purchase_limit || 4);
 const when = computed(() => (performance.value ? dateParts(performance.value.starts_at) : null));
 
-const rows = computed(() => {
-  const all = seatMap.value?.seats || [];
-  const byRow = new Map();
-  for (const seat of all) {
-    const key = `${seat.region}-${seat.row_no}`;
-    if (!byRow.has(key)) byRow.set(key, { key, region: seat.region, row_no: seat.row_no, seats: [] });
-    byRow.get(key).seats.push(seat);
-  }
-  return [...byRow.values()]
-    .sort((a, b) => {
-      const ra = Number(a.row_no);
-      const rb = Number(b.row_no);
-      return ra === rb ? a.region.localeCompare(b.region) : ra - rb;
-    })
-    .map((r) => ({
-      ...r,
-      seats: r.seats.sort((a, b) => Number(a.seat_no) - Number(b.seat_no)),
-    }));
+const ROW_PITCH = 20;
+const SEAT_PITCH = 17;
+const BLOCK_PAD = 0;
+// Adjacent blocks alternate warm/cool hues, so every zone stays distinct at seat size.
+const ZONE_COLORS = Object.freeze({
+  A: '#C8102E', // stalls front centre - theatre red
+  B: '#0369A1', // stalls mid centre - deep sky
+  C: '#A16207', // stalls rear centre - dark gold
+  D: '#6D28D9', // stalls left wing - violet
+  E: '#15803D', // stalls right wing - green
+  F: '#C2410C', // balcony front centre - burnt orange
+  G: '#3730A3', // balcony mid centre - indigo
+  H: '#65A30D', // balcony rear centre - lime
+  I: '#DB2777', // balcony left wing - pink
+  J: '#0F766E', // balcony right wing - teal
+  K: '#78350F', // upper circle rear centre - dark brown
+  L: '#0891B2', // upper circle left wing - cyan
+  M: '#A21CAF', // upper circle right wing - magenta
+});
+const zoneColor = (region) => ZONE_COLORS[String(region || '').trim().charAt(0).toUpperCase()] || '#6B7280';
+
+const levels = computed(() => {
+  const allSeats = seatMap.value?.seats || [];
+  const present = new Set(allSeats.map((s) => Number(s.level || 1)));
+  const fromLayout = (seatMap.value?.layout?.levels || [])
+    .map((lvl) => ({ ...lvl, level: Number(lvl.level) }))
+    .filter((lvl) => present.has(lvl.level))
+    .sort((a, b) => a.level - b.level);
+  if (fromLayout.length) return fromLayout;
+
+  // Fallback for a venue that has no structured layout yet: one flat level.
+  const regions = [...new Set(allSeats.map((s) => s.region))].sort();
+  return [{
+    level: 1,
+    name: 'Auditorium',
+    max_cols: 0,
+    sections: regions.map((region) => ({
+      region,
+      code: region,
+      name: region,
+      group: 'center',
+      row_start: 1,
+    })),
+  }];
 });
 
-const aisles = computed(() => seatMap.value?.layout?.aisles || []);
+const activeLevelNumber = ref(1);
+watch(levels, (list) => {
+  if (!list.some((lvl) => lvl.level === activeLevelNumber.value)) {
+    activeLevelNumber.value = list[0] ? list[0].level : 1;
+  }
+}, { immediate: true });
+
+const activeLevel = computed(() =>
+  levels.value.find((lvl) => lvl.level === activeLevelNumber.value) || levels.value[0] || null
+);
+
+const seatsByRegion = computed(() => {
+  const map = new Map();
+  for (const seat of seatMap.value?.seats || []) {
+    if (!map.has(seat.region)) map.set(seat.region, []);
+    map.get(seat.region).push(seat);
+  }
+  return map;
+});
+
+function buildSection(section) {
+  const seats = seatsByRegion.value.get(section.region) || [];
+  if (!seats.length) return null;
+  const byRow = new Map();
+  for (const seat of seats) {
+    if (!byRow.has(seat.row_no)) byRow.set(seat.row_no, []);
+    byRow.get(seat.row_no).push(seat);
+  }
+  const rows = [...byRow.entries()]
+    .map(([rowNo, rowSeats]) => ({
+      row_no: rowNo,
+      seats: rowSeats.sort((a, b) => Number(a.seat_no) - Number(b.seat_no)),
+    }))
+    .sort((a, b) => Number(a.row_no) - Number(b.row_no));
+  return {
+    ...section,
+    rows,
+    seats: seats.length,
+    row_start: Number(section.row_start) || Number(rows[0]?.row_no) || 1,
+    seat_count: Math.max(...rows.map((r) => r.seats.length)),
+    price: Math.min(...seats.map((s) => Number(s.price_cents || 0))),
+    level: activeLevel.value?.level || 1,
+  };
+}
+
+const zones = computed(() => {
+  const grouped = { left: [], center: [], right: [] };
+  for (const section of activeLevel.value?.sections || []) {
+    const view = buildSection(section);
+    if (!view) continue;
+    const group = ['left', 'right'].includes(section.group) ? section.group : 'center';
+    grouped[group].push(view);
+  }
+  return grouped;
+});
+
+const planRows = computed(() => {
+  const all = [...zones.value.left, ...zones.value.center, ...zones.value.right];
+  return Math.max(1, ...all.map((s) => s.row_start + s.rows.length - 1));
+});
+
+const zoneWidth = (list) => Math.max(0, ...list.map((s) => s.seat_count * SEAT_PITCH + BLOCK_PAD));
+
+const centerWidth = computed(() => zoneWidth(zones.value.center));
+function maxSeatsPerRow(region) {
+  const counts = new Map();
+  for (const seat of seatsByRegion.value.get(region) || []) {
+    counts.set(seat.row_no, (counts.get(seat.row_no) || 0) + 1);
+  }
+  return Math.max(0, ...counts.values());
+}
+function levelZoneWidth(level, group) {
+  const sections = (level.sections || []).filter((s) =>
+    group === 'center' ? !['left', 'right'].includes(s.group) : s.group === group
+  );
+  return Math.max(0, ...sections.map((s) => (Number(s.seats) || maxSeatsPerRow(s.region)) * SEAT_PITCH + BLOCK_PAD));
+}
+// Keep the plan (and therefore the stage) the same physical width on every level
+// and every performance in a venue: balconies are narrower, the building is not.
+const planWidth = computed(() => {
+  const venueLevelList = seatMap.value?.layout?.levels || [];
+  const pool = venueLevelList.length ? venueLevelList : levels.value;
+  const widths = pool.map(
+    (level) => levelZoneWidth(level, 'left') + levelZoneWidth(level, 'center') + levelZoneWidth(level, 'right') + 80
+  );
+  return Math.max(0, ...widths)
+    || zoneWidth(zones.value.left) + centerWidth.value + zoneWidth(zones.value.right) + 80;
+});
+const planHeight = computed(() => planRows.value * ROW_PITCH);
+const planEl = ref(null);
+const hoveredRow = ref(null);
+const rowBandWidth = ref(0);
+
+function measureRowBand() {
+  const el = planEl.value;
+  if (!el) {
+    rowBandWidth.value = 0;
+    return;
+  }
+  const planLeft = el.getBoundingClientRect().left;
+  let right = 0;
+  el.querySelectorAll('.seat').forEach((seat) => {
+    const rect = seat.getBoundingClientRect();
+    if (rect.width) right = Math.max(right, rect.right - planLeft);
+  });
+  rowBandWidth.value = right ? Math.ceil(right) : 0;
+}
+
+function onPlanMove(event) {
+  if (!planRows.value) return;
+  const rect = event.currentTarget.getBoundingClientRect();
+  const row = Math.floor((event.clientY - rect.top) / ROW_PITCH) + 1;
+  hoveredRow.value = row >= 1 && row <= planRows.value ? row : null;
+}
+
+function clearHoveredRow() {
+  hoveredRow.value = null;
+}
+
+watch([activeLevelNumber, planRows], () => {
+  clearHoveredRow();
+  nextTick(measureRowBand);
+});
+
+const stage = computed(() => seatMap.value?.layout?.stage || {});
+const stageWidth = computed(() => `${Math.round(Math.min(Number(stage.value.width) || 0.5, 0.72) * 100)}%`);
+const stageShift = computed(() => `${(Number(stage.value.offset) || 0) * 100}%`);
+
+function blockTop(section) {
+  return (section.row_start - 1) * ROW_PITCH;
+}
 const soldOut = computed(() => !seatMap.value?.seats?.some((s) => s.status === 'AVAILABLE'));
 const regionOptions = computed(() =>
-  [...new Set((seatMap.value?.seats || []).map((s) => s.region))].sort()
+  [...new Set((seatMap.value?.seats || []).map((s) => s.region))]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
 );
+const regionChoices = computed(() =>
+  (seatMap.value?.seats || [])
+    .reduce((list, seat) => {
+      if (!list.some((item) => item.value === seat.region)) {
+        list.push({
+          value: seat.region,
+          label: `L${seat.level} · ${seat.section} ${seat.section_name || ''}`.trim(),
+        });
+      }
+      return list;
+    }, [])
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
+);
+const activeRegionChoices = computed(() =>
+  regionChoices.value.filter((choice) => {
+    const seat = (seatMap.value?.seats || []).find((s) => s.region === choice.value);
+    return seat && Number(seat.level) === activeLevelNumber.value;
+  })
+);
+watch(activeLevelNumber, () => {
+  if (!activeRegionChoices.value.some((choice) => choice.value === recommendRegion.value)) {
+    recommendRegion.value = activeRegionChoices.value[0]?.value || '';
+  }
+});
+const venueLevels = computed(() => seatMap.value?.layout?.levels || []);
+const activeSections = computed(() => [
+  ...zones.value.center,
+  ...zones.value.left,
+  ...zones.value.right,
+]);
+function levelSeatCount(level) {
+  return (seatMap.value?.seats || []).filter((s) => Number(s.level) === level.level).length;
+}
 
 async function load(silent = false) {
   if (!silent) {
@@ -138,13 +328,16 @@ async function load(silent = false) {
 }
 
 onMounted(async () => {
+  window.addEventListener('resize', measureRowBand);
   await load();
+  nextTick(measureRowBand);
   stopRealtime = connectRealtime((msg) => {
     if (isSeatEvent(msg)) live.push();
   });
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', measureRowBand);
   stopRealtime?.();
   live.stop();
 });
@@ -168,10 +361,6 @@ function toggleSeat(seat) {
 
 function isSelected(seat) {
   return selected.value.includes(seat.session_seat_id);
-}
-
-function aisleAfter(seat) {
-  return aisles.value.includes(Number(seat.seat_no));
 }
 
 function budgetInCents() {
@@ -327,40 +516,121 @@ function clearSelection() {
           <button class="btn btn-outline btn-sm" type="button" @click="load">Refresh</button>
         </div>
 
-        <div class="stage">Stage</div>
+        <div class="level-bar">
+          <div class="level-tabs" role="tablist" aria-label="Auditorium levels">
+            <button
+              v-for="lvl in levels"
+              :key="lvl.level"
+              type="button"
+              role="tab"
+              class="level-tab"
+              :class="{ active: lvl.level === activeLevelNumber }"
+              :aria-selected="lvl.level === activeLevelNumber"
+              @click="activeLevelNumber = lvl.level"
+            >
+              <span class="lvl-n">Level {{ lvl.level }}</span>
+              <span class="lvl-name">{{ lvl.name }}</span>
+              <span class="lvl-count">{{ levelSeatCount(lvl) }} seats</span>
+            </button>
+          </div>
+          <p v-if="venueLevels.length > levels.length" class="map-note">
+            This performance opens {{ levels.map((l) => `Level ${l.level}`).join(' and ') }} only.
+            The venue also has {{ venueLevels.length - levels.length }} upper
+            level{{ venueLevels.length - levels.length === 1 ? '' : 's' }} that {{ venueLevels.length - levels.length === 1 ? 'is' : 'are' }} closed for this show.
+          </p>
+        </div>
 
-        <div class="seat-canvas">
-          <div class="rows" role="group" aria-label="Seat map">
-            <div v-for="row in rows" :key="row.key" class="seat-row">
-              <span class="row-label">{{ row.row_no }}</span>
-              <span class="region-tag">{{ row.region }}</span>
-              <button
-                v-for="seat in row.seats"
-                :key="seat.session_seat_id"
-                type="button"
-                class="seat"
-                :class="[
-                  seat.status.toLowerCase(),
-                  { selected: isSelected(seat), mine: seat.holder_mine, 'aisle-after': aisleAfter(seat) },
-                ]"
-                :disabled="seat.status !== 'AVAILABLE'"
-                :aria-label="`${seat.region} row ${seat.row_no} seat ${seat.seat_no}, ${seat.status.toLowerCase()}`"
-                :title="`${seat.tier_name} · ${money(seat.price_cents, seat.currency)}`"
-                @click="toggleSeat(seat)"
+        <div class="section-strip">
+          <span
+            v-for="sec in activeSections"
+            :key="sec.region"
+            class="section-chip"
+            :style="{ '--zone': zoneColor(sec.region) }"
+          >
+            <b>{{ sec.region }}</b>
+            <span>{{ sec.name }}</span>
+            <span class="muted">from {{ money(sec.price, performance.currency) }}</span>
+          </span>
+        </div>
+
+        <div class="map-scroll">
+          <div class="map-inner" :style="{ width: planWidth + 'px' }">
+            <div class="stage-wrap">
+              <div class="stage" :style="{ width: stageWidth, transform: `translateX(${stageShift})` }">
+                {{ stage.label || 'STAGE' }}
+              </div>
+            </div>
+
+            <div
+              ref="planEl"
+              class="level-plan"
+              :style="{ height: planHeight + 'px' }"
+              role="group"
+              :aria-label="`Seat map, level ${activeLevelNumber}`"
+              @mousemove="onPlanMove"
+              @mouseleave="clearHoveredRow"
+            >
+              <div
+                v-if="hoveredRow && rowBandWidth"
+                class="row-hover-layer"
+                aria-hidden="true"
+                :style="{ width: rowBandWidth + 'px' }"
               >
-                <span class="dot"></span>
-              </button>
+                <span
+                  class="row-hover"
+                  :style="{ top: ((hoveredRow - 1) * ROW_PITCH) + 'px' }"
+                ></span>
+              </div>
+              <div class="row-gutter" aria-hidden="true">
+                <span
+                  v-for="rowNo in planRows"
+                  :key="rowNo"
+                  class="row-label"
+                  :style="{ top: ((rowNo - 1) * ROW_PITCH) + 'px' }"
+                >{{ rowNo }}</span>
+              </div>
+              <div
+                v-for="group in ['left', 'center', 'right']"
+                :key="group"
+                class="zone"
+                :class="`zone-${group}`"
+                :style="{ width: zoneWidth(zones[group]) + 'px' }"
+              >
+                <div
+                  v-for="section in zones[group]"
+                  :key="section.region"
+                  class="seat-block"
+                  :style="{ top: blockTop(section) + 'px', width: (section.seat_count * SEAT_PITCH + BLOCK_PAD) + 'px', '--zone': zoneColor(section.region) }"
+                >
+                  <div v-for="row in section.rows" :key="row.row_no" class="seat-line">
+                    <button
+                      v-for="seat in row.seats"
+                      :key="seat.session_seat_id"
+                      type="button"
+                      class="seat"
+                      :class="[seat.status.toLowerCase(), { selected: isSelected(seat), mine: seat.holder_mine }]"
+                      :disabled="seat.status !== 'AVAILABLE'"
+                      :aria-label="`Level ${seat.level}, ${seat.section_name || seat.section} row ${seat.row_no} seat ${seat.seat_no}, ${seat.status.toLowerCase()}`"
+                      :title="`${seat.region}-${seat.row_no}-${seat.seat_no} · ${seat.tier_name} · ${money(seat.price_cents, seat.currency)}`"
+                      @click="toggleSeat(seat)"
+                    >
+                      <span class="dot"></span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
+        <p class="map-hint">Rows run from the stage to the rear; use the thin scrollbar on the right to see the back rows.</p>
 
-        <div class="legend">
-          <span><i class="l-avail"></i>Available</span>
-          <span><i class="l-sel"></i>Selected</span>
-          <span><i class="l-held"></i>On hold</span>
-          <span><i class="l-sold"></i>Sold</span>
-          <span><i class="l-blocked"></i>Blocked</span>
-          <span><i class="l-mine"></i>Your hold</span>
+        <div class="legend" :style="{ '--zone': ZONE_COLORS.A }">
+          <span><i class="l-avail"></i>Available · 可选</span>
+          <span><i class="l-sel"></i>Selected · 已选</span>
+          <span><i class="l-held"></i>On hold · 暂时预留</span>
+          <span><i class="l-sold"></i>Sold · 已售</span>
+          <span><i class="l-blocked"></i>Blocked · 已封锁</span>
+          <span><i class="l-mine"></i>Your hold · 你的预留</span>
         </div>
 
         <div v-if="soldOut" class="notice notice-warn" style="margin-top: 16px">This performance has no seats available.</div>
@@ -382,7 +652,7 @@ function clearSelection() {
             <label class="recommend-field">
               <span>Region</span>
               <select v-model="recommendRegion" class="input">
-                <option v-for="r in regionOptions" :key="r" :value="r">{{ r }}</option>
+                <option v-for="r in activeRegionChoices" :key="r.value" :value="r.value">{{ r.label }}</option>
               </select>
             </label>
             <label class="recommend-field">
@@ -437,7 +707,7 @@ function clearSelection() {
           <div v-if="!selectedSeats.length" class="muted small">Tap an available seat on the plan to add it here.</div>
           <div v-for="seat in selectedSeats" :key="seat.session_seat_id" class="summary-seat">
             <span>
-              <strong>{{ seat.region + '-' + seat.row_no + '-' + seat.seat_no }}</strong>
+              <strong>L{{ seat.level }} {{ seat.region + '-' + seat.row_no + '-' + seat.seat_no }}</strong>
               <span class="muted"> · {{ seat.tier_name }}</span>
             </span>
             <span>{{ money(seat.price_cents, seat.currency) }}</span>

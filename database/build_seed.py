@@ -1,5 +1,6 @@
 """Generate demo seed data (larger scale) for the ticketing system."""
 import hashlib
+import json
 import random
 from pathlib import Path
 
@@ -30,27 +31,116 @@ def ins(table, cols, rows, chunk=200):
         L.append(f"INSERT INTO {table} ({','.join(cols)}) VALUES\n{vals};")
 
 # ------------------------------------------------------------------ venues / seats
+# Each venue owns a fixed multi-level layout. A section is a contiguous block of
+# seats (its own row range and seat count), positioned on a shared column grid so
+# the centre stack stays centred and the stage can be aligned to it. Region codes
+# are sequential across the whole venue: level 1 uses A-E, level 2 continues with
+# F-J and level 3 continues with K-M, so no region label is reused on another level.
+def sec(code, name, tier, group, row_start, rows, seats, col_start):
+    return dict(code=code, name=name, tier=tier, group=group,
+                row_start=row_start, rows=rows, seats=seats, col_start=col_start)
+
 VENUES = [
-    dict(id=1, name="DSC Black Box Theatre", rows=10, cols=20,
-         regions=[("A", 1, 4), ("B", 5, 7), ("C", 8, 10)], aisles=[5, 10, 15]),
-    dict(id=2, name="Studio Theatre", rows=8, cols=15,
-         regions=[("A", 1, 3), ("B", 4, 6), ("C", 7, 8)], aisles=[5, 10]),
-    dict(id=3, name="Grand Hall", rows=14, cols=25,
-         regions=[("A", 1, 5), ("B", 6, 10), ("C", 11, 14)], aisles=[6, 12, 18]),
+    dict(id=1, name="DSC Black Box Theatre", stage=dict(width=0.52, offset=0.0), levels=[
+        dict(level=1, name="Stalls", max_cols=30, sections=[
+            sec("A", "Front Centre", "A", "center", 1, 3, 10, 11),
+            sec("B", "Mid Centre", "B", "center", 4, 5, 14, 9),
+            sec("C", "Rear Centre", "C", "center", 9, 4, 18, 7),
+            sec("D", "Left Wing", "B", "left", 4, 9, 5, 1),
+            sec("E", "Right Wing", "B", "right", 4, 9, 5, 26),
+        ]),
+    ]),
+    dict(id=2, name="Studio Theatre", stage=dict(width=0.54, offset=0.0), levels=[
+        dict(level=1, name="Stalls", max_cols=32, sections=[
+            sec("A", "Front Centre", "A", "center", 1, 4, 12, 11),
+            sec("B", "Mid Centre", "B", "center", 5, 5, 16, 9),
+            sec("C", "Rear Centre", "C", "center", 10, 5, 20, 7),
+            sec("D", "Left Wing", "B", "left", 5, 10, 6, 1),
+            sec("E", "Right Wing", "B", "right", 5, 10, 6, 27),
+        ]),
+        dict(level=2, name="Balcony", max_cols=32, sections=[
+            sec("A", "Front Centre", "B", "center", 1, 3, 8, 13),
+            sec("B", "Mid Centre", "B", "center", 4, 4, 10, 12),
+            sec("C", "Rear Centre", "C", "center", 8, 4, 12, 11),
+            sec("D", "Left Wing", "B", "left", 4, 7, 4, 1),
+            sec("E", "Right Wing", "B", "right", 4, 7, 4, 29),
+        ]),
+    ]),
+    dict(id=3, name="Grand Hall", stage=dict(width=0.50, offset=0.0), levels=[
+        dict(level=1, name="Stalls", max_cols=36, sections=[
+            sec("A", "Front Centre", "A", "center", 1, 5, 14, 12),
+            sec("B", "Mid Centre", "B", "center", 6, 7, 18, 10),
+            sec("C", "Rear Centre", "C", "center", 13, 8, 24, 7),
+            sec("D", "Left Wing", "B", "left", 6, 15, 6, 1),
+            sec("E", "Right Wing", "B", "right", 6, 15, 6, 31),
+        ]),
+        dict(level=2, name="Balcony", max_cols=36, sections=[
+            sec("A", "Front Centre", "B", "center", 1, 3, 10, 14),
+            sec("B", "Mid Centre", "B", "center", 4, 5, 14, 12),
+            sec("C", "Rear Centre", "C", "center", 9, 6, 18, 10),
+            sec("D", "Left Wing", "B", "left", 4, 11, 5, 1),
+            sec("E", "Right Wing", "B", "right", 4, 11, 5, 32),
+        ]),
+        dict(level=3, name="Upper Circle", max_cols=36, sections=[
+            sec("C", "Rear Centre", "C", "center", 1, 10, 14, 12),
+            sec("D", "Left Wing", "B", "left", 1, 10, 5, 1),
+            sec("E", "Right Wing", "B", "right", 1, 10, 5, 32),
+        ]),
+    ]),
+    dict(id=4, name="CityU Auditorium", stage=dict(width=0.54, offset=0.0), levels=[
+        dict(level=1, name="Stalls", max_cols=32, sections=[
+            sec("A", "Front Centre", "A", "center", 1, 4, 12, 11),
+            sec("B", "Mid Centre", "B", "center", 5, 5, 16, 9),
+            sec("C", "Rear Centre", "C", "center", 10, 5, 20, 7),
+            sec("D", "Left Wing", "B", "left", 5, 9, 6, 1),
+            sec("E", "Right Wing", "B", "right", 5, 9, 6, 27),
+        ]),
+        dict(level=2, name="Balcony", max_cols=32, sections=[
+            sec("A", "Front Centre", "B", "center", 1, 3, 8, 13),
+            sec("B", "Mid Centre", "B", "center", 4, 4, 10, 12),
+            sec("C", "Rear Centre", "C", "center", 8, 4, 12, 11),
+            sec("D", "Left Wing", "B", "left", 4, 7, 4, 1),
+            sec("E", "Right Wing", "B", "right", 4, 7, 4, 29),
+        ]),
+    ]),
+    dict(id=5, name="DSC Recital Hall", stage=dict(width=0.50, offset=0.0), levels=[
+        dict(level=1, name="Stalls", max_cols=28, sections=[
+            sec("A", "Front Centre", "A", "center", 1, 3, 10, 10),
+            sec("B", "Mid Centre", "B", "center", 4, 4, 12, 9),
+            sec("C", "Rear Centre", "C", "center", 8, 5, 14, 8),
+            sec("D", "Left Wing", "B", "left", 4, 8, 5, 1),
+            sec("E", "Right Wing", "B", "right", 4, 8, 5, 23),
+        ]),
+    ]),
 ]
-SEATS, SEAT_INDEX, SEAT_REGION, VENUE_OF = {}, {}, {}, {}
+
+SEATS, SEAT_INDEX, SEAT_REGION, SEAT_TIER, VENUE_OF, PERF_INDEX = {}, {}, {}, {}, {}, {}
 sid = 0
+REGION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 for v in VENUES:
     lst = []
-    for region, r0, r1 in v["regions"]:
-        for r in range(r0, r1 + 1):
-            for c in range(1, v["cols"] + 1):
-                sid += 1
-                lst.append(dict(seat_id=sid, region=region, row=r, col=c))
-                SEAT_REGION[sid] = region
-                VENUE_OF[sid] = v["id"]
+    region_index = 0
+    for lvl in v["levels"]:
+        for s in lvl["sections"]:
+            if region_index >= len(REGION_LETTERS):
+                raise ValueError(f'{v["name"]} has more sections than region letters')
+            region = REGION_LETTERS[region_index]
+            region_index += 1
+            s["region"] = region
+            s["code"] = region
+            for r in range(s["row_start"], s["row_start"] + s["rows"]):
+                for i in range(s["seats"]):
+                    sid += 1
+                    lst.append(dict(seat_id=sid, region=region, section=s["code"],
+                                    level=lvl["level"], tier=s["tier"], row=r, col=s["col_start"] + i,
+                                    seat_no=i + 1))
+                    SEAT_REGION[sid] = region
+                    SEAT_TIER[sid] = s["tier"]
+                    VENUE_OF[sid] = v["id"]
     SEATS[v["id"]] = lst
     SEAT_INDEX[v["id"]] = {s["seat_id"]: i + 1 for i, s in enumerate(lst)}
+    v["rows"] = max(max(s["row_start"] + s["rows"] - 1 for s in lvl["sections"]) for lvl in v["levels"])
+    v["cols"] = max(lvl["max_cols"] for lvl in v["levels"])
 
 # ------------------------------------------------------------------ events
 EVENTS = [
@@ -83,31 +173,50 @@ PERFS = [
     (14, 3, 2, 2880, "FINISHED", 1.00, dict(checkin_all=True)),
     (15, 5, 3, 5760, "FINISHED", 0.70, dict(checkin_all=True, refunded=2)),
     (16, 2, 1, 8640, "FINISHED", 1.00, dict(checkin_all=True, rp=2, failed=1)),
+    (17, 8, 4, 4320, "DRAFT", 0.00, dict()),
+    (18, 2, 4, 10080, "PUBLISHED", 0.40, dict(pending=1)),
+    (19, 3, 5, 14400, "PUBLISHED", 0.35, dict()),
+    (20, 7, 5, 20160, "PUBLISHED", 0.30, dict(blocked=2)),
 ]
 
 PRICE = {1: {"A": 48000, "B": 32000, "C": 18000},
          2: {"A": 38000, "B": 26000, "C": 15000},
-         3: {"A": 58000, "B": 38000, "C": 22000}}
+         3: {"A": 58000, "B": 38000, "C": 22000},
+         4: {"A": 42000, "B": 28000, "C": 16000},
+         5: {"A": 36000, "B": 24000, "C": 14000}}
 TIER_NAME = {"A": "VIP", "B": "Standard", "C": "Economy"}
 
-SS_BASE = {}
+# Levels opened for sale per performance. Level 1 is always on; upper levels are
+# added only when the production needs the extra capacity, in 1 -> 2 -> 3 order.
+LEVELS_BY_PERF = {
+    1: [1], 2: [1], 3: [1], 4: [1],
+    5: [1, 2], 6: [1], 7: [1], 8: [1],
+    9: [1, 2], 10: [1], 11: [1, 2, 3], 12: [1, 2, 3],
+    13: [1], 14: [1, 2], 15: [1, 2, 3], 16: [1],
+    17: [1], 18: [1, 2], 19: [1], 20: [1],
+}
+
+PERF_SEATS, SS_BASE = {}, {}
 acc = 0
 for pid, eid, vid, start, status, frac, opt in PERFS:
+    used = [s for s in SEATS[vid] if s["level"] in LEVELS_BY_PERF[pid]]
+    PERF_SEATS[pid] = used
+    PERF_INDEX[pid] = {s["seat_id"]: i + 1 for i, s in enumerate(used)}
     SS_BASE[pid] = acc
-    acc += len(SEATS[vid])
+    acc += len(used)
 
 def price_of(seat_id):
-    return PRICE[VENUE_OF[seat_id]][SEAT_REGION[seat_id]]
+    return PRICE[VENUE_OF[seat_id]][SEAT_TIER[seat_id]]
 
 def tier_of(seat_id):
-    return SEAT_REGION[seat_id]
+    return SEAT_TIER[seat_id]
 
 # ------------------------------------------------------------------ in-memory tables
 ORDER_ROWS, ITEM_ROWS, TICKET_ROWS, PAY_ROWS, NOTIF_ROWS, CHECKIN_ROWS, REFUND_ROWS = [], [], [], [], [], [], []
 SEAT_STATE = {}   # (pid, seat_id) -> (status, holder, hold_expires_m)
 
 def add_item(oid, pid, seat_id, created_m):
-    ITEM_ROWS.append([len(ITEM_ROWS) + 1, oid, SS_BASE[pid] + SEAT_INDEX[VENUE_OF[seat_id]][seat_id],
+    ITEM_ROWS.append([len(ITEM_ROWS) + 1, oid, SS_BASE[pid] + PERF_INDEX[pid][seat_id],
                       price_of(seat_id), T(created_m)])
     return len(ITEM_ROWS)
 
@@ -156,7 +265,7 @@ def add_refund(oid, attempt, amount, status, created_m, reason, key=None):
 CHECKER_OF = {13: (32, 34), 14: (32, 33), 15: (33,), 16: (34,)}
 
 for pid, eid, vid, start, status, frac, opt in PERFS:
-    seats = [s["seat_id"] for s in SEATS[vid]]
+    seats = [s["seat_id"] for s in PERF_SEATS[pid]]
     random.shuffle(seats)
     pos = [0]
     def take(k):
@@ -280,9 +389,30 @@ for t in ["checkins", "refunds", "tickets", "payment_notifications", "payment_at
     w(f"DELETE FROM {t};")
 w("")
 
+def venue_layout(v):
+    return {
+        "stage": {"label": "STAGE", "width": v["stage"]["width"], "offset": v["stage"]["offset"]},
+        "levels": [{
+            "level": lvl["level"],
+            "name": lvl["name"],
+            "max_cols": lvl["max_cols"],
+            "sections": [{
+                "region": s["region"],
+                "code": s["code"],
+                "name": s["name"],
+                "tier": s["tier"],
+                "group": s["group"],
+                "row_start": s["row_start"],
+                "rows": s["rows"],
+                "seats": s["seats"],
+                "col_start": s["col_start"],
+            } for s in lvl["sections"]],
+        } for lvl in v["levels"]],
+    }
+
 ins("venues", ["venue_id", "name", "row_count", "col_count", "layout_json"],
     [[v["id"], q(v["name"]), v["rows"], v["cols"],
-      q('{"aisles":' + str(v["aisles"]) + ',"stage":"north"}')] for v in VENUES])
+      q(json.dumps(venue_layout(v), separators=(",", ":"), ensure_ascii=False))] for v in VENUES])
 
 users = [[i, q(f"buyer{i:02d}"), q(PWD), q(f"Buyer {i:02d}")] for i in range(1, 31)]
 users += [[31, q("admin"), q(PWD), q("Administrator")],
@@ -303,9 +433,8 @@ ins("event_media", ["media_id", "event_id", "media_type", "url", "sort_order"], 
 seat_rows = []
 for v in VENUES:
     for s in SEATS[v["id"]]:
-        segment = 1 + sum(1 for aisle in v["aisles"] if aisle < int(s["col"]))
-        seat_rows.append([s["seat_id"], v["id"], q(s["region"]), q(s["row"]), q(s["col"]),
-                          q(f"{s['row']},{s['col']}"), q(f"{s['region']}-R{s['row']}-S{segment}")])
+        seat_rows.append([s["seat_id"], v["id"], q(s["region"]), q(s["row"]), q(s["seat_no"]),
+                          q(f"{s['row']},{s['col']}"), q(f"{s['region']}-R{s['row']}-S1")])
 ins("seats", ["seat_id", "venue_id", "region", "row_no", "seat_no", "coordinates", "adjacent_group"], seat_rows)
 
 perf_rows = []
@@ -327,10 +456,10 @@ ins("orders", ["order_id", "user_id", "performance_id", "status", "total_amount"
 
 ss_rows = []
 for pid, eid, vid, start, status, frac, opt in PERFS:
-    for s in SEATS[vid]:
+    for s in PERF_SEATS[pid]:
         st, holder, exp = SEAT_STATE.get((pid, s["seat_id"]), ("AVAILABLE", "NULL", None))
-        tier_id = (pid - 1) * 3 + {"A": 1, "B": 2, "C": 3}[s["region"]]
-        ss_rows.append([SS_BASE[pid] + SEAT_INDEX[vid][s["seat_id"]], pid, s["seat_id"], tier_id,
+        tier_id = (pid - 1) * 3 + {"A": 1, "B": 2, "C": 3}[s["tier"]]
+        ss_rows.append([SS_BASE[pid] + PERF_INDEX[pid][s["seat_id"]], pid, s["seat_id"], tier_id,
                         q(st), holder, T(exp) if exp is not None else "NULL"])
 ins("session_seats", ["session_seat_id", "performance_id", "seat_id", "tier_id", "session_seat_status",
                       "holder_order_id", "hold_expires_at"], ss_rows)

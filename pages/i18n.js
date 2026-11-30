@@ -125,7 +125,7 @@ export const copy = {
     loadError: '未能載入示範演出，請重新整理頁面再試。',
     states: { AVAILABLE: '可選', HELD: '暫時預留', SOLD: '已售', BLOCKED: '已封鎖' },
     shows: { SALES_PAUSED: '暫停售票', FINISHED: '已完場', PUBLISHED: '已公佈' },
-    venues: { 'DSC Black Box Theatre': 'DSC 黑盒劇場', 'Grand Hall': '大禮堂', 'Studio Theatre': '實驗劇場' },
+    venues: { 'DSC Black Box Theatre': 'DSC 黑盒劇場', 'Grand Hall': '大禮堂', 'Studio Theatre': '實驗劇場', 'CityU Auditorium': '城大演奏廳', 'DSC Recital Hall': 'DSC 音樂廳' },
     tiers: { VIP: '貴賓票', Standard: '標準票', Economy: '經濟票' },
   },
   'zh-cn': {
@@ -144,7 +144,7 @@ export const copy = {
     loadError: '未能加载演示演出，请刷新页面重试。',
     states: { AVAILABLE: '可选', HELD: '暂时预留', SOLD: '已售', BLOCKED: '已封锁' },
     shows: { SALES_PAUSED: '暂停售票', FINISHED: '已结束', PUBLISHED: '已发布' },
-    venues: { 'DSC Black Box Theatre': 'DSC 黑匣子剧场', 'Grand Hall': '大礼堂', 'Studio Theatre': '实验剧场' },
+    venues: { 'DSC Black Box Theatre': 'DSC 黑匣子剧场', 'Grand Hall': '大礼堂', 'Studio Theatre': '实验剧场', 'CityU Auditorium': '城大演奏厅', 'DSC Recital Hall': 'DSC 音乐厅' },
     tiers: { VIP: '贵宾票', Standard: '标准票', Economy: '经济票' },
   },
 };

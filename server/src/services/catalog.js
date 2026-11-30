@@ -314,6 +314,18 @@ async function getSeatMap(performanceId, userId, { includeDraft = false } = {}) 
   );
 
   const extra = parseLayout(p.layout_json);
+  const regionMeta = new Map();
+  for (const level of extra.levels || []) {
+    for (const section of level.sections || []) {
+      if (section.region) {
+        regionMeta.set(section.region, {
+          level: toInt(level.level),
+          section: section.code || section.region,
+          section_name: section.name || null,
+        });
+      }
+    }
+  }
   return {
     performance_id: toInt(p.performance_id),
     event_id: toInt(p.event_id),
@@ -323,18 +335,24 @@ async function getSeatMap(performanceId, userId, { includeDraft = false } = {}) 
       col_count: toInt(p.col_count),
       ...extra,
     },
-    seats: seats.map((s) => ({
-      session_seat_id: toInt(s.session_seat_id),
-      region: s.region,
-      row_no: String(s.row_no),
-      seat_no: String(s.seat_no),
-      coordinates: s.coordinates,
-      status: s.status,
-      price_cents: toInt(s.price_cents),
-      tier_name: s.tier_name,
-      currency: s.currency || cfg.currency,
-      holder_mine: Boolean(s.holder_mine),
-    })),
+    seats: seats.map((s) => {
+      const meta = regionMeta.get(s.region) || {};
+      return {
+        session_seat_id: toInt(s.session_seat_id),
+        region: s.region,
+        level: meta.level || 1,
+        section: meta.section || s.region,
+        section_name: meta.section_name || null,
+        row_no: String(s.row_no),
+        seat_no: String(s.seat_no),
+        coordinates: s.coordinates,
+        status: s.status,
+        price_cents: toInt(s.price_cents),
+        tier_name: s.tier_name,
+        currency: s.currency || cfg.currency,
+        holder_mine: Boolean(s.holder_mine),
+      };
+    }),
     updated_at: toIso(updated[0] && updated[0].updated_at),
   };
 }

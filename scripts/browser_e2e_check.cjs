@@ -77,7 +77,7 @@ async function main() {
     await user.getByRole('link', { name: 'Select seats', exact: true }).first().click();
     await visible(user.getByRole('heading', { name: 'Auditorium plan' }));
     await noPageOverflow(user);
-    await user.getByRole('button', { name: /^A row .*available$/ }).first().click();
+    await user.locator('button.seat[title^="A-"]:not([disabled])').first().click();
     const keys = []; let committedOrder;
     const routePattern = '**/api/orders';
     if (loseResponse) await user.route(routePattern, async route => {

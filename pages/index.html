@@ -87,11 +87,14 @@
               </div>
               <p id="seat-detail" class="seat-detail" aria-live="polite"></p>
             </section>
-            <section class="panel occupancy-panel" aria-labelledby="occupancy-title">
-              <h3 id="occupancy-title" data-i18n="occupancyTitle">Section occupancy</h3>
-              <p class="note" data-i18n="occupancyHint">Tickets sold as a share of sellable seats.</p>
-              <div id="occupancy"></div>
-            </section>
+            <div class="occupancy-shell">
+              <section class="panel occupancy-panel" aria-labelledby="occupancy-title" tabindex="0">
+                <h3 id="occupancy-title" data-i18n="occupancyTitle">Section occupancy</h3>
+                <p class="note" data-i18n="occupancyHint">Tickets sold as a share of sellable seats.</p>
+                <div id="occupancy"></div>
+              </section>
+              <div class="occupancy-rail" aria-hidden="true"><span class="occupancy-thumb"></span></div>
+            </div>
           </div>
         </div>
       </div>
