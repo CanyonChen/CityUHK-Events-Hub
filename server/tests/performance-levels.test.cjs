@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeLevels } = require('../src/services/admin');
+const { normalizeLevels } = require('../src/lib/levels');
 
 const LEVELS = [1, 2, 3];
 

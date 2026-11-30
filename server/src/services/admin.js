@@ -7,6 +7,7 @@ const { ApiError } = require('../lib/http');
 const cfg = require('../config');
 const { toIso, toInt, orderNo, seatLabel } = require('../lib/format');
 const { appendHkDateRange } = require('../lib/date-range');
+const { normalizeLevels } = require('../lib/levels');
 const { writeAudit } = require('../lib/audit');
 const { isLateRefund } = require('../lib/refund-kind');
 const { retryTransaction } = require('../lib/retry-transaction');
@@ -348,20 +349,6 @@ async function listAdminPerformances({ eventId, status, dateFrom, dateTo, page, 
     page_size: pageSize,
     total: toInt(count[0] && count[0].total),
   };
-}
-
-function normalizeLevels(raw, available) {
-  if (raw === undefined || raw === null) return available;
-  if (!Array.isArray(raw) || !raw.length) {
-    throw bad('levels', 'must be a non-empty array of level numbers');
-  }
-  const picked = [...new Set(raw.map((v) => intField(v, 'levels')))].sort((a, b) => a - b);
-  const unavailable = picked.find((level) => !available.includes(level));
-  if (unavailable !== undefined) throw bad('levels', `level ${unavailable} does not exist in this venue`);
-  if (picked[0] !== 1 || picked.some((level, index) => level !== index + 1)) {
-    throw bad('levels', 'must be a contiguous list starting at level 1');
-  }
-  return picked;
 }
 
 async function createPerformance({ body, requestId, actorId }) {
