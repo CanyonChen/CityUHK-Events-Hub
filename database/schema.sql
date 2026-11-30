@@ -1,4 +1,4 @@
--- Schema version: v1.2
+-- Schema version: v1.2.1 (Plan A compatible: 17 tables / 122 business columns unchanged)
 -- ============================================================
 -- CityUHK Events Hub ticketing schema. See docs/database-design.md for the data model.
 -- Target: MySQL 8.0+ / MariaDB 10.5+ (InnoDB)
@@ -112,6 +112,7 @@ CREATE TABLE performances (
 CREATE INDEX idx_performances_event ON performances (event_id, starts_at);
 CREATE INDEX idx_performances_venue ON performances (venue_id, starts_at);
 CREATE INDEX idx_performances_status ON performances (status, sale_end_at);
+CREATE INDEX idx_performances_starts ON performances (starts_at, performance_id);
 
 -- ------------------------------------------------------------
 -- 6. event_media
@@ -158,6 +159,8 @@ CREATE TABLE role_assignments (
   CONSTRAINT uk_role_assignments UNIQUE (user_id, role, performance_key)
 ) ENGINE=InnoDB;
 
+CREATE INDEX idx_role_assignments_user_active ON role_assignments (user_id, revoked_at, role, performance_id);
+
 -- ------------------------------------------------------------
 -- 8. price_tiers
 -- ------------------------------------------------------------
@@ -171,6 +174,7 @@ CREATE TABLE price_tiers (
   CONSTRAINT fk_price_tiers_performance FOREIGN KEY (performance_id) REFERENCES performances (performance_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT uk_price_tiers_name UNIQUE (performance_id, tier_name),
+  CONSTRAINT uk_price_tiers_perf_tier UNIQUE (performance_id, tier_id),
   CONSTRAINT chk_price_tiers_price CHECK (current_price >= 0),
   CONSTRAINT chk_price_tiers_currency CHECK (CHAR_LENGTH(currency) = 3)
 ) ENGINE=InnoDB;
@@ -206,7 +210,8 @@ CREATE TABLE orders (
 
 CREATE INDEX idx_orders_expiry ON orders (status, expires_at);
 CREATE INDEX idx_orders_user ON orders (user_id, status, created_at);
-CREATE INDEX idx_orders_performance ON orders (performance_id, status);
+CREATE INDEX idx_orders_performance ON orders (performance_id, status, total_amount);
+CREATE INDEX idx_orders_status_created ON orders (status, created_at, order_id);
 
 -- ------------------------------------------------------------
 -- 10. session_seats
@@ -215,7 +220,7 @@ CREATE TABLE session_seats (
   session_seat_id    BIGINT NOT NULL AUTO_INCREMENT,
   performance_id     BIGINT NOT NULL,
   seat_id            BIGINT NOT NULL,
-  tier_id            BIGINT NOT NULL COMMENT 'Must belong to a price tier of the same performance (cross-table constraint enforced by the service layer)',
+  tier_id            BIGINT NOT NULL COMMENT 'Must belong to a price tier of the same performance (enforced by composite FK fk_session_seats_perf_tier)',
   session_seat_status VARCHAR(20) NOT NULL COMMENT 'AVAILABLE/HELD/SOLD/BLOCKED',
   holder_order_id    BIGINT NULL COMMENT 'Current holding order; non-NULL only when HELD',
   hold_expires_at    DATETIME(3) NULL COMMENT 'Hold deadline; non-NULL only when HELD',
@@ -226,6 +231,8 @@ CREATE TABLE session_seats (
   CONSTRAINT fk_session_seats_seat FOREIGN KEY (seat_id) REFERENCES seats (seat_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT fk_session_seats_tier FOREIGN KEY (tier_id) REFERENCES price_tiers (tier_id)
+    ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT fk_session_seats_perf_tier FOREIGN KEY (performance_id, tier_id) REFERENCES price_tiers (performance_id, tier_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT fk_session_seats_order FOREIGN KEY (holder_order_id) REFERENCES orders (order_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT,
@@ -240,7 +247,7 @@ CREATE TABLE session_seats (
   )
 ) ENGINE=InnoDB;
 
-CREATE INDEX idx_session_seats_status ON session_seats (performance_id, session_seat_status);
+CREATE INDEX idx_session_seats_status ON session_seats (performance_id, session_seat_status, tier_id);
 CREATE INDEX idx_session_seats_holder ON session_seats (holder_order_id);
 CREATE INDEX idx_session_seats_expiry ON session_seats (session_seat_status, hold_expires_at);
 
@@ -262,6 +269,8 @@ CREATE TABLE order_items (
   CONSTRAINT chk_order_items_price CHECK (price_snapshot >= 0)
 ) ENGINE=InnoDB;
 
+CREATE INDEX idx_order_items_seat_order ON order_items (session_seat_id, order_id);
+
 -- ------------------------------------------------------------
 -- 12. payment_attempts
 -- ------------------------------------------------------------
@@ -275,10 +284,13 @@ CREATE TABLE payment_attempts (
   handling_category VARCHAR(20) NULL COMMENT 'NORMAL/AWAITING_REFUND',
   created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  pending_order_id  BIGINT AS (CASE WHEN result = 'PENDING' THEN order_id ELSE NULL END) STORED
+    COMMENT 'Implementation helper column: ensures at most one PENDING payment attempt per order',
   PRIMARY KEY (attempt_id),
   CONSTRAINT fk_payment_attempts_order FOREIGN KEY (order_id) REFERENCES orders (order_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT uk_payment_attempts_ref UNIQUE (payment_ref),
+  CONSTRAINT uk_payment_attempts_pending UNIQUE (pending_order_id),
   CONSTRAINT chk_payment_attempts_result CHECK (result IN ('PENDING','SUCCEEDED','FAILED')),
   CONSTRAINT chk_payment_attempts_category CHECK (
     handling_category IS NULL OR handling_category IN ('NORMAL','AWAITING_REFUND')
@@ -288,7 +300,8 @@ CREATE TABLE payment_attempts (
 ) ENGINE=InnoDB;
 
 CREATE INDEX idx_payment_attempts_order ON payment_attempts (order_id, created_at);
-CREATE INDEX idx_payment_attempts_result ON payment_attempts (result);
+CREATE INDEX idx_payment_attempts_result ON payment_attempts (result, created_at);
+CREATE INDEX idx_payment_attempts_handling ON payment_attempts (handling_category, created_at);
 
 -- ------------------------------------------------------------
 -- 13. payment_notifications
@@ -312,7 +325,7 @@ CREATE TABLE payment_notifications (
   )
 ) ENGINE=InnoDB;
 
-CREATE INDEX idx_payment_notifications_result ON payment_notifications (processed_result);
+CREATE INDEX idx_payment_notifications_result ON payment_notifications (processed_result, received_at, notice_id);
 CREATE INDEX idx_payment_notifications_attempt ON payment_notifications (payment_attempt_id, received_at);
 
 -- ------------------------------------------------------------
@@ -333,7 +346,7 @@ CREATE TABLE tickets (
   CONSTRAINT chk_tickets_hash_len CHECK (CHAR_LENGTH(ticket_code_hash) = 64)
 ) ENGINE=InnoDB;
 
-CREATE INDEX idx_tickets_status ON tickets (status);
+CREATE INDEX idx_tickets_status ON tickets (status, order_item_id);
 
 -- ------------------------------------------------------------
 -- 15. checkins
@@ -352,6 +365,7 @@ CREATE TABLE checkins (
 ) ENGINE=InnoDB;
 
 CREATE INDEX idx_checkins_checker ON checkins (checker_id, checked_in_at);
+CREATE INDEX idx_checkins_time ON checkins (checked_in_at, checkin_id);
 
 -- ------------------------------------------------------------
 -- 16. refunds
@@ -366,6 +380,13 @@ CREATE TABLE refunds (
   status            VARCHAR(20) NOT NULL COMMENT 'PENDING/SUCCEEDED/FAILED',
   created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  is_late_refund    TINYINT(1) AS (
+    CASE
+      WHEN idempotency_key = CONCAT('late-', payment_attempt_id)
+        OR idempotency_key LIKE CONCAT('late-', payment_attempt_id, ':retry:%')
+      THEN 1 ELSE 0
+    END
+  ) STORED COMMENT 'Implementation helper column: flags server-generated late/excess payment refunds for indexed reporting',
   PRIMARY KEY (refund_id),
   CONSTRAINT fk_refunds_order FOREIGN KEY (order_id) REFERENCES orders (order_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT,
@@ -378,6 +399,8 @@ CREATE TABLE refunds (
 
 CREATE INDEX idx_refunds_status ON refunds (status, created_at);
 CREATE INDEX idx_refunds_order ON refunds (order_id);
+CREATE INDEX idx_refunds_attempt_status ON refunds (payment_attempt_id, status, amount);
+CREATE INDEX idx_refunds_status_order_late ON refunds (status, order_id, is_late_refund, amount);
 
 -- ------------------------------------------------------------
 -- 17. audit_logs (no foreign keys; loosely coupled)
@@ -399,12 +422,13 @@ CREATE TABLE audit_logs (
 CREATE INDEX idx_audit_object ON audit_logs (object_type, object_id, occurred_at);
 CREATE INDEX idx_audit_request ON audit_logs (request_id);
 CREATE INDEX idx_audit_time ON audit_logs (occurred_at);
+CREATE INDEX idx_audit_action_id ON audit_logs (action, log_id);
 
 -- ============================================================
 -- Notes (constraints DDL cannot express; enforced by the service layer/jobs):
---   1. session_seats.tier_id must belong to a price tier of the same performance_id
+--   1. [Enforced in v1.2.1 via fk_session_seats_perf_tier] session_seats.tier_id belongs to the same performance_id
 --   2. Seats in the same order must belong to the same performance (validated by the creation transaction)
 --   3. The cumulative refund amount must not exceed the successful payment amount (BR-11)
---   4. An order may have at most one payment attempt with an undetermined result at a time
+--   4. [Enforced in v1.2.1 via uk_payment_attempts_pending] At most one PENDING payment attempt per order
 --   5. Check-in window evaluation uses server time, left-closed and right-open
 -- ============================================================

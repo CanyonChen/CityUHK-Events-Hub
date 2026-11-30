@@ -14,24 +14,25 @@ async function loadAuth(payload) {
   const userId = Number(payload.sub);
   if (!Number.isInteger(userId) || userId <= 0) throw new Error('bad sub');
 
-  const users = await db.query(
-    'SELECT user_id, token_version FROM users WHERE user_id = ? LIMIT 1',
+  // Single LEFT JOIN query leveraging users PK + idx_role_assignments_user_active covering index.
+  const rows = await db.query(
+    `SELECT u.user_id, u.token_version, ra.role
+       FROM users u
+       LEFT JOIN role_assignments ra
+         ON ra.user_id = u.user_id AND ra.revoked_at IS NULL
+      WHERE u.user_id = ?`,
     [userId]
   );
-  if (!users.length) throw new Error('user not found');
-  if (Number(payload.tv) !== Number(users[0].token_version)) throw new Error('token revoked');
+  if (!rows.length) throw new Error('user not found');
+  if (Number(payload.tv) !== Number(rows[0].token_version)) throw new Error('token revoked');
 
-  const roleRows = await db.query(
-    'SELECT DISTINCT role FROM role_assignments WHERE user_id = ? AND revoked_at IS NULL',
-    [userId]
-  );
-  const extra = roleRows
+  const extra = rows
     .map((r) => r.role)
     .filter((r) => ['ADMIN', 'CHECKER'].includes(r));
   return {
     userId,
     roles: ['USER', ...new Set(extra)],
-    tokenVersion: Number(users[0].token_version),
+    tokenVersion: Number(rows[0].token_version),
   };
 }
 

@@ -42,6 +42,12 @@ const cfg = {
     mode: (process.env.PAYMENT_MODE || 'test').toLowerCase(),
     notifySecret: process.env.PAYMENT_NOTIFY_SECRET || 'dev-notify-secret',
   },
+  // In-memory rate limiter: disabled by default (max = 0) so local benchmarks and
+  // concurrent AC tests from 127.0.0.1 are never throttled unless RATE_LIMIT_MAX > 0 is configured.
+  rateLimit: {
+    windowMs: Math.max(1000, toInt(process.env.RATE_LIMIT_WINDOW_MS, 60000)),
+    max: Math.max(0, toInt(process.env.RATE_LIMIT_MAX, 0)),
+  },
   // Match schema.sql: application connections must also enable strict mode
   sqlMode:
     'STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION',

@@ -10,9 +10,13 @@ DB_NAME = os.environ.get("CITYUHK_EVENTS_HUB_DB_NAME") or os.environ.get("STAGEP
 
 
 def q(sql):
-    p = subprocess.run([MYSQL, "-u", "root", "-h", "127.0.0.1", "--default-character-set=utf8mb4",
+    env = os.environ.copy()
+    if env.get("DB_PASSWORD"):
+        env["MYSQL_PWD"] = env["DB_PASSWORD"]
+    p = subprocess.run([MYSQL, "-u", os.environ.get("DB_USER", "root"), "-h", os.environ.get("DB_HOST", "127.0.0.1"),
+                        "-P", os.environ.get("DB_PORT", "3306"), "--default-character-set=utf8mb4",
                         "--database", DB_NAME, "-e", sql],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     if p.returncode != 0:
         print("SQL error:", p.stderr.strip())
         return None

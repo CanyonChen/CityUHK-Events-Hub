@@ -3,6 +3,7 @@
 const express = require('express');
 const cors = require('cors');
 const { ApiError, requestId, notFound, errorHandler } = require('./lib/http');
+const { securityHeaders, createRateLimiter } = require('./middleware/security');
 const realtime = require('./realtime');
 const { resolveRealtimeScope } = require('./realtime-scope');
 const healthRoutes = require('./routes/health');
@@ -21,6 +22,7 @@ const cfg = require('./config');
 const { createOriginPolicy } = require('./lib/origins');
 const acceptsOrigin = createOriginPolicy(cfg.cors);
 app.use(requestId);
+app.use(securityHeaders);
 app.use((req, res, next) => {
   if (!acceptsOrigin(req.get('Origin'))) return next(new ApiError(403, 'ORIGIN_FORBIDDEN', 'This frontend origin is not configured'));
   next();
@@ -29,6 +31,7 @@ app.use(cors({
   origin(origin, callback) { callback(null, acceptsOrigin(origin)); },
   exposedHeaders: ['X-Request-Id'],
 }));
+app.use(createRateLimiter(cfg.rateLimit));
 
 app.use((req, res, next) => {
   const startedAt = process.hrtime.bigint();

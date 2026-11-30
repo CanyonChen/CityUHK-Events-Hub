@@ -1,9 +1,14 @@
 """Check the expected number of non-generated columns in each ticketing table."""
+import os
 import subprocess
 import sys
 from mysql_client import find_mysql
 
 MYSQL = find_mysql()
+DB_HOST = os.environ.get("DB_HOST", "127.0.0.1")
+DB_PORT = os.environ.get("DB_PORT", "3306")
+DB_USER = os.environ.get("DB_USER", "root")
+DB_NAME = os.environ.get("DB_NAME", "ticketing_system")
 EXPECTED = {
     "users": 6, "role_assignments": 6, "venues": 6, "seats": 7, "events": 5,
     "event_media": 6, "performances": 11, "price_tiers": 5, "session_seats": 8,
@@ -13,10 +18,13 @@ EXPECTED = {
 
 sql = ("SELECT table_name, COUNT(*) AS cols, "
        "SUM(CASE WHEN is_generated='ALWAYS' THEN 1 ELSE 0 END) AS gen "
-       "FROM information_schema.columns WHERE table_schema='ticketing_system' "
+       f"FROM information_schema.columns WHERE table_schema='{DB_NAME}' "
        "GROUP BY table_name ORDER BY table_name;")
-p = subprocess.run([MYSQL, "-u", "root", "-h", "127.0.0.1", "--default-character-set=utf8mb4",
-                    "-e", sql], capture_output=True, text=True, encoding="utf-8", errors="replace")
+env = os.environ.copy()
+if env.get("DB_PASSWORD"):
+    env["MYSQL_PWD"] = env["DB_PASSWORD"]
+p = subprocess.run([MYSQL, "-u", DB_USER, "-h", DB_HOST, "-P", DB_PORT, "--default-character-set=utf8mb4",
+                    "-e", sql], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
 if p.returncode != 0:
     print("Query failed:", p.stderr)
     sys.exit(1)

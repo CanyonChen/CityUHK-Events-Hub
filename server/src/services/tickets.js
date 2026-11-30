@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const QRCode = require('qrcode');
 const { query } = require('../db');
 const { ApiError } = require('../lib/http');
+const { appendHkDateRange } = require('../lib/date-range');
 const cfg = require('../config');
 const { toIso, toInt, orderNo, seatLabel } = require('../lib/format');
 
@@ -14,10 +15,7 @@ async function listTickets({ userId, status, dateFrom, page, pageSize, offset })
     conds.push('t.status = ?');
     params.push(status);
   }
-  if (dateFrom) {
-    conds.push('DATE(p.starts_at + INTERVAL 8 HOUR) >= ?');
-    params.push(dateFrom);
-  }
+  appendHkDateRange(conds, params, 'p.starts_at', dateFrom, null);
   const where = `WHERE ${conds.join(' AND ')}`;
   const base = `
     FROM tickets t
