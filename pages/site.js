@@ -10,6 +10,13 @@ const languages = {
   zh: { html: 'zh-Hant-HK', locale: 'zh-Hant-HK', query: 'zh-hk', translated: staticZh },
   'zh-cn': { html: 'zh-Hans-CN', locale: 'zh-Hans-CN', query: 'zh-cn', translated: staticZhCn },
 };
+// Same zone palette as the Vue apps: adjacent blocks alternate warm/cool hues.
+const zoneColors = {
+  A: '#C8102E', B: '#0369A1', C: '#A16207', D: '#6D28D9', E: '#15803D',
+  F: '#C2410C', G: '#3730A3', H: '#65A30D', I: '#DB2777', J: '#0F766E',
+  K: '#78350F', L: '#0891B2', M: '#A21CAF',
+};
+const zoneColor = region => zoneColors[String(region || '').trim().charAt(0).toUpperCase()] || '#6B7280';
 function languageFromUrl() {
   const code = new URL(location.href).searchParams.get('lang')?.toLowerCase();
   if (code === 'zh-cn') return 'zh-cn';
@@ -137,7 +144,109 @@ function renderDetails(keepRegion = '') {
   if (performance.regions.some(r => r.region === keepRegion)) section.value = keepRegion;
   renderSeats();
   renderOccupancy();
+  requestAnimationFrame(sizeOccupancyPanel);
 }
+
+function syncOccupancyScrollbar() {
+  const shell = document.querySelector('.occupancy-shell');
+  if (!shell) return;
+  const panel = shell.querySelector('.occupancy-panel');
+  const rail = shell.querySelector('.occupancy-rail');
+  const thumb = rail?.firstElementChild;
+  if (!panel || !rail || !thumb) return;
+  const max = panel.scrollHeight - panel.clientHeight;
+  if (max <= 1) {
+    rail.hidden = true;
+    return;
+  }
+  rail.hidden = false;
+  const track = rail.clientHeight;
+  const height = Math.max(28, track * panel.clientHeight / panel.scrollHeight);
+  thumb.style.height = height + 'px';
+  thumb.style.transform = `translateY(${(track - height) * panel.scrollTop / max}px)`;
+}
+
+function setOccupancyFromPointer(event) {
+  const shell = document.querySelector('.occupancy-shell');
+  if (!shell) return;
+  const panel = shell.querySelector('.occupancy-panel');
+  const rail = shell.querySelector('.occupancy-rail');
+  const thumb = rail?.firstElementChild;
+  if (!panel || !rail || !thumb) return;
+  const max = panel.scrollHeight - panel.clientHeight;
+  const track = rail.clientHeight;
+  const height = thumb.offsetHeight;
+  if (max <= 1 || track <= height) return;
+  const y = event.clientY - rail.getBoundingClientRect().top - height / 2;
+  panel.scrollTop = Math.max(0, Math.min(1, y / (track - height))) * max;
+}
+
+let occupancyScrollTimer;
+function activateOccupancyRail() {
+  const rail = document.querySelector('.occupancy-rail');
+  rail?.classList.add('is-active');
+  clearTimeout(occupancyScrollTimer);
+  occupancyScrollTimer = setTimeout(() => rail?.classList.remove('is-active'), 900);
+}
+
+{
+  const shell = document.querySelector('.occupancy-shell');
+  const panel = shell?.querySelector('.occupancy-panel');
+  const rail = shell?.querySelector('.occupancy-rail');
+  const thumb = rail?.firstElementChild;
+  let drag = null;
+  if (panel && rail && thumb) {
+    thumb.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      drag = { id: event.pointerId, y: event.clientY, scrollTop: panel.scrollTop };
+      thumb.setPointerCapture?.(event.pointerId);
+      thumb.classList.add('is-dragging');
+      activateOccupancyRail();
+    });
+    thumb.addEventListener('pointermove', event => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const max = panel.scrollHeight - panel.clientHeight;
+      const track = rail.clientHeight;
+      const height = thumb.offsetHeight;
+      const ratio = max / Math.max(1, track - height);
+      panel.scrollTop = drag.scrollTop + (event.clientY - drag.y) * ratio;
+    });
+    const endDrag = event => {
+      if (!drag || event.pointerId !== drag.id) return;
+      thumb.releasePointerCapture?.(event.pointerId);
+      thumb.classList.remove('is-dragging');
+      drag = null;
+      activateOccupancyRail();
+    };
+    thumb.addEventListener('pointerup', endDrag);
+    thumb.addEventListener('pointercancel', endDrag);
+    rail.addEventListener('pointerdown', event => {
+      if (event.target === thumb) return;
+      event.preventDefault();
+      setOccupancyFromPointer(event);
+      activateOccupancyRail();
+    });
+  }
+}
+
+function sizeOccupancyPanel() {
+  const panel = document.querySelector('.occupancy-panel');
+  if (!panel || panel.closest('[hidden]')) return;
+  const top = Math.max(0, panel.getBoundingClientRect().top);
+  panel.style.setProperty(
+    '--occupancy-max',
+    Math.max(240, Math.round(window.innerHeight - top - 24)) + 'px'
+  );
+  requestAnimationFrame(() => requestAnimationFrame(syncOccupancyScrollbar));
+}
+window.addEventListener('resize', () => requestAnimationFrame(sizeOccupancyPanel));
+
+document.querySelector('.occupancy-panel')?.addEventListener('scroll', () => {
+  activateOccupancyRail();
+  syncOccupancyScrollbar();
+}, { passive: true });
 
 function updateView() {
   if (!snapshot) return;
@@ -188,6 +297,7 @@ function renderOccupancy() {
   container.replaceChildren();
   for (const region of performance.regions) {
     const entry = element('div', 'region-item');
+    entry.style.setProperty('--zone', zoneColor(region.region));
     const head = element('div', 'region-head');
     const rate = region.occupancyRate;
     head.append(element('strong', '', t.section(region.region)), element('span', '', rate == null ? '—' : percentage.format(rate)));
@@ -225,16 +335,22 @@ function renderSeats() {
     .sort((a, b) => a[1] - b[1] || a[2] - b[2]);
   const seatMap = get('seat-map');
   seatMap.replaceChildren();
+  document.querySelector('.legend')?.style.setProperty(
+    '--zone', zoneColor(get('section-select').value)
+  );
   let row, lastRow, keptButton;
   seats.forEach((seat, index) => {
-    const [, rowNo, number, status] = seat;
+    const [region, rowNo, number, status] = seat;
     if (rowNo !== lastRow) {
       row = element('div', 'seat-row');
-      row.append(element('span', 'row-no', t.row(rowNo)));
+      const rowLabel = element('span', 'row-no', String(rowNo));
+      rowLabel.setAttribute('aria-hidden', 'true');
+      row.append(rowLabel);
       seatMap.append(row);
       lastRow = rowNo;
     }
     const button = element('button', 'seat ' + status.toLowerCase(), number);
+    button.style.setProperty('--zone', zoneColor(region));
     button.type = 'button';
     button.title = seatLabel(seat);
     button.dataset.seat = rowNo + '-' + number;

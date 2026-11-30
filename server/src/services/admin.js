@@ -350,6 +350,20 @@ async function listAdminPerformances({ eventId, status, dateFrom, dateTo, page, 
   };
 }
 
+function normalizeLevels(raw, available) {
+  if (raw === undefined || raw === null) return available;
+  if (!Array.isArray(raw) || !raw.length) {
+    throw bad('levels', 'must be a non-empty array of level numbers');
+  }
+  const picked = [...new Set(raw.map((v) => intField(v, 'levels')))].sort((a, b) => a - b);
+  const unavailable = picked.find((level) => !available.includes(level));
+  if (unavailable !== undefined) throw bad('levels', `level ${unavailable} does not exist in this venue`);
+  if (picked[0] !== 1 || picked.some((level, index) => level !== index + 1)) {
+    throw bad('levels', 'must be a contiguous list starting at level 1');
+  }
+  return picked;
+}
+
 async function createPerformance({ body, requestId, actorId }) {
   if (!body || typeof body !== 'object') throw bad('body');
   const eventId = intField(body.event_id, 'event_id');
@@ -375,7 +389,7 @@ async function createPerformance({ body, requestId, actorId }) {
     await conn.beginTransaction();
     const event = await q(conn, 'SELECT event_id FROM events WHERE event_id = ?', [eventId]);
     if (!event.length) throw new ApiError(404, 'NOT_FOUND', 'Event not found');
-    const venue = await q(conn, 'SELECT venue_id, name FROM venues WHERE venue_id = ?', [venueId]);
+    const venue = await q(conn, 'SELECT venue_id, name, layout_json FROM venues WHERE venue_id = ?', [venueId]);
     if (!venue.length) throw new ApiError(404, 'NOT_FOUND', 'Venue not found');
 
     const ins = await q(
@@ -397,15 +411,52 @@ async function createPerformance({ body, requestId, actorId }) {
       tierIds.push({ tier_id: toInt(row.insertId), name: t.name });
     }
 
-    const seats = await q(
+    const allSeats = await q(
       conn,
       `SELECT seat_id, region FROM seats WHERE venue_id = ? ORDER BY region, CAST(row_no AS UNSIGNED), CAST(seat_no AS UNSIGNED)`,
       [venueId]
     );
-    if (!seats.length) throw bad('venue_id', 'The venue has no seats');
+    if (!allSeats.length) throw bad('venue_id', 'The venue has no seats');
+
+    // A venue layout maps each region (A, A2, C3...) to the physical level it
+    // sits on. The admin can open a contiguous prefix of levels (1, 1+2, 1+2+3);
+    // level 1 is always on and upper levels cannot be sold on their own.
+    let layout = {};
+    try {
+      layout = venue[0].layout_json ? JSON.parse(venue[0].layout_json) : {};
+    } catch (err) {
+      layout = {};
+    }
+    const levelByRegion = new Map();
+    const tierCodeByRegion = new Map();
+    for (const level of layout.levels || []) {
+      const levelNo = Number(level.level);
+      for (const section of level.sections || []) {
+        if (!section.region) continue;
+        levelByRegion.set(String(section.region), levelNo);
+        if (section.tier) tierCodeByRegion.set(String(section.region), String(section.tier).toUpperCase());
+      }
+    }
+    const levelOf = (region) => levelByRegion.get(String(region)) || 1;
+    const venueLevels = [...new Set(allSeats.map((s) => levelOf(s.region)))].sort((a, b) => a - b);
+    const levels = normalizeLevels(body.levels, venueLevels);
+
+    const seats = allSeats.filter((s) => levels.includes(levelOf(s.region)));
+    if (!seats.length) throw bad('levels', 'the selected levels contain no seats');
     const regions = [...new Set(seats.map((s) => String(s.region)))].sort();
+    // Layout tier codes (A/B/C) survive the sequential region letters used by
+    // multi-level venues; fall back to the old region-letter rule for legacy data.
     const tierByRegion = new Map();
-    regions.forEach((region, idx) => tierByRegion.set(region, tierIds[Math.min(idx, tierIds.length - 1)].tier_id));
+    const tierIndexForRegion = (region) => {
+      const code = tierCodeByRegion.get(String(region)) || String(region).charAt(0).toUpperCase();
+      if (code === 'A') return 0;
+      if (code === 'B' || code === 'D' || code === 'E') return 1;
+      if (code === 'C') return 2;
+      return Math.min(1, tierIds.length - 1);
+    };
+    regions.forEach((region) => {
+      tierByRegion.set(region, tierIds[Math.min(tierIndexForRegion(region), tierIds.length - 1)].tier_id);
+    });
 
     await q(
       conn,
@@ -420,11 +471,11 @@ async function createPerformance({ body, requestId, actorId }) {
       objectType: 'PERFORMANCE',
       objectId: performanceId,
       action: 'PERFORMANCE_CREATED',
-      summary: `event ${eventId}, venue ${venueId}, ${seats.length} seats, ${tiers.length} tiers`,
+      summary: `event ${eventId}, venue ${venueId}, levels ${levels.join('+')}, ${seats.length} seats, ${tiers.length} tiers`,
       requestId,
     });
     await conn.commit();
-    return { performance_id: performanceId, status: 'DRAFT', seat_count: seats.length, price_tiers: tiers };
+    return { performance_id: performanceId, status: 'DRAFT', seat_count: seats.length, levels, price_tiers: tiers };
   } catch (err) {
     await conn.rollback();
     throw err;
@@ -1530,6 +1581,7 @@ async function auditLogs({ objectType, objectId, action, dateFrom, dateTo, page,
 
 module.exports = {
   listVenues,
+  normalizeLevels,
   listAdminEvents, createEvent, updateEvent,
   listAdminPerformances, getAdminPerformance, createPerformance, updatePerformance, publishPerformance, setSales,
   updatePriceTiers, setSessionSeatStatus, bulkSetSeatStatus,

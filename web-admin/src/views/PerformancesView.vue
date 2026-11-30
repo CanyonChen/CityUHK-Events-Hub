@@ -26,7 +26,7 @@ const saving = ref(false);
 const editingStatus = ref('DRAFT');
 const form = reactive({
   event_id: '', venue_id: '', starts_at: '', sale_start_at: '', sale_end_at: '',
-  checkin_start_at: '', checkin_end_at: '',
+  checkin_start_at: '', checkin_end_at: '', levels: [],
 });
 const tierRows = ref([]);
 
@@ -67,11 +67,29 @@ const venuePresets = {
   1: [['VIP', 480], ['Standard', 320], ['Economy', 180]],
   2: [['Premium', 380], ['Standard', 260], ['Economy', 150]],
   3: [['Stalls', 580], ['Circle', 380], ['Balcony', 220]],
+  4: [['Stalls', 420], ['Standard', 280], ['Economy', 160]],
+  5: [['Front', 360], ['Standard', 240], ['Economy', 140]],
 };
+
+// Adjacent blocks alternate warm/cool hues, so every zone stays distinct at seat size.
+const ZONE_COLORS = Object.freeze({
+  A: '#C8102E', B: '#0369A1', C: '#A16207', D: '#6D28D9', E: '#15803D',
+  F: '#C2410C', G: '#3730A3', H: '#65A30D', I: '#DB2777', J: '#0F766E',
+  K: '#78350F', L: '#0891B2', M: '#A21CAF',
+});
+const zoneColor = (region) => ZONE_COLORS[String(region || '').trim().charAt(0).toUpperCase()] || '#6B7280';
 
 const formTitle = computed(() => formMode.value === 'create' ? t('programme.newPerformance') : t('programme.editPerformance', { id: editingId.value }));
 const selectedVenue = computed(() => venues.value.find((v) => String(v.venue_id) === String(form.venue_id)));
-const totalSeatHint = computed(() => selectedVenue.value?.seat_count || 0);
+const venueLevels = computed(() => (selectedVenue.value?.layout?.levels || [])
+  .map((lvl) => ({ ...lvl, level: Number(lvl.level) }))
+  .sort((a, b) => a.level - b.level));
+const levelSeatCount = (lvl) => (lvl.sections || []).reduce((sum, s) => sum + Number(s.seats || 0) * Number(s.rows || 0), 0);
+const totalSeatHint = computed(() => {
+  const opened = venueLevels.value.filter((lvl) => form.levels.includes(lvl.level));
+  if (!opened.length) return selectedVenue.value?.seat_count || 0;
+  return opened.reduce((sum, lvl) => sum + levelSeatCount(lvl), 0);
+});
 
 function addDays(base, days, hour = 19, minute = 30) {
   const d = new Date(base.getTime() + days * 86400000);
@@ -87,7 +105,22 @@ function applyPreset() {
   if (formMode.value !== 'create') return;
   const preset = venuePresets[form.venue_id] || venuePresets[1];
   tierRows.value = preset.map(([name, price]) => ({ tier_name: name, price }));
+  form.levels = venueLevels.value.map((lvl) => lvl.level);
 }
+
+function toggleLevel(level, checked) {
+  if (level === 1) return;
+  const picked = new Set(form.levels.map(Number));
+  if (checked) {
+    for (let i = 2; i <= level; i += 1) picked.add(i);
+  } else {
+    for (let i = level; i <= venueLevels.value.length; i += 1) picked.delete(i);
+  }
+  picked.add(1);
+  form.levels = [...picked].sort((a, b) => a - b);
+}
+
+const levelDisabled = (level) => level === 1 || !form.levels.includes(level - 1);
 
 function resetCreate() {
   formMode.value = 'create';
@@ -139,6 +172,7 @@ async function save() {
     if (formMode.value === 'create') {
       payload.event_id = Number(form.event_id);
       payload.venue_id = Number(form.venue_id);
+      if (form.levels.length) payload.levels = [...form.levels].sort((a, b) => a - b);
       payload.price_tiers = tierRows.value.map((t) => ({
         tier_name: t.tier_name,
         price_cents: Math.round(Number(t.price) * 100),
@@ -421,6 +455,33 @@ onMounted(async () => {
             <option v-for="v in venues" :key="v.venue_id" :value="v.venue_id">{{ t('programme.venueSeats', { venue: v.name, count: n(v.seat_count) }) }}</option>
           </select>
         </label>
+        <div v-if="formMode === 'create' && venueLevels.length" class="span-2 level-picker">
+          <div class="level-picker-head">
+            <span>Levels open · 本场启用哪些层</span>
+            <small>Level 1 is always on · 上级楼层须按顺序启用</small>
+          </div>
+          <div class="level-options">
+            <label
+              v-for="lvl in venueLevels"
+              :key="lvl.level"
+              class="level-option"
+              :class="{ locked: lvl.level === 1, disabled: levelDisabled(lvl.level) }"
+            >
+              <input
+                type="checkbox"
+                :checked="form.levels.includes(lvl.level)"
+                :disabled="levelDisabled(lvl.level)"
+                @change="toggleLevel(lvl.level, $event.target.checked)"
+              />
+              <span class="level-check" aria-hidden="true"></span>
+              <span class="level-text">
+                <b>Level {{ lvl.level }}</b>
+                <span>{{ lvl.name }}</span>
+                <em>{{ n(levelSeatCount(lvl)) }} seats</em>
+              </span>
+            </label>
+          </div>
+        </div>
         <label>{{ t('programme.startsAt') }}<input v-model="form.starts_at" type="datetime-local" :disabled="formMode === 'edit' && editingStatus !== 'DRAFT'" /></label>
         <label>{{ t('programme.salesOpen') }}<input v-model="form.sale_start_at" type="datetime-local" /></label>
         <label>{{ t('programme.salesClose') }}<input v-model="form.sale_end_at" type="datetime-local" /></label>
@@ -471,7 +532,7 @@ onMounted(async () => {
         <div><p class="eyebrow">{{ t('programme.seatInventory') }}</p><h2>{{ seatsTarget.event_name }}</h2><span class="muted">{{ seatsTarget.venue_name }} · {{ hkt(seatsTarget.starts_at) }}</span></div>
         <button class="icon-button" type="button" :aria-label="t('programme.closeDialog')" @click="showSeats = false">×</button>
       </div>
-      <div class="seat-legend">
+      <div class="seat-legend" :style="{ '--zone': ZONE_COLORS.A }">
         <span><i data-s="AVAILABLE"></i>{{ status('AVAILABLE') }}</span>
         <span><i data-s="BLOCKED"></i>{{ status('BLOCKED') }}</span>
         <span><i data-s="HELD"></i>{{ status('HELD') }}</span>
@@ -489,7 +550,12 @@ onMounted(async () => {
       <div v-if="seatsLoading" class="empty-state">{{ t('programme.loadingSeats') }}</div>
       <p v-else-if="seatsError" class="form-error">{{ typeof seatsError === 'string' ? t(seatsError) : errorMessage(seatsError) }}</p>
       <div v-else class="seat-admin-wrap">
-        <section v-for="block in seatRegionBlocks" :key="block.region" class="seat-region">
+        <section
+          v-for="block in seatRegionBlocks"
+          :key="block.region"
+          class="seat-region"
+          :style="{ '--zone': zoneColor(block.region) }"
+        >
           <div class="seat-region-head">
             <h3>{{ block.region }}</h3>
             <div class="seat-region-actions">
@@ -498,7 +564,7 @@ onMounted(async () => {
             </div>
           </div>
           <div v-for="line in block.rows" :key="line.row" class="seat-line">
-            <span class="seat-row-label">{{ line.row }}</span>
+            <span class="seat-row-label" aria-hidden="true">{{ line.row }}</span>
             <button
               v-for="seat in line.seats"
               :key="seat.session_seat_id"
