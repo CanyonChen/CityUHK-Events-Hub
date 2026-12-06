@@ -3,33 +3,33 @@
 [![Project checks](https://github.com/CanyonChen/CityUHK-Events-Hub/actions/workflows/project-checks.yml/badge.svg)](https://github.com/CanyonChen/CityUHK-Events-Hub/actions/workflows/project-checks.yml)
 [![Pages](https://github.com/CanyonChen/CityUHK-Events-Hub/actions/workflows/cityuhk-events-hub-pages.yml/badge.svg)](https://github.com/CanyonChen/CityUHK-Events-Hub/actions/workflows/cityuhk-events-hub-pages.yml)
 
-想报名一场讲座时，学生往往记得主题，却记不起报名链接在哪封邮件里。CityUHK Events Hub 把城大公告平台（CAP）的公开活动整理成一张看板。按活动形式浏览或查看即将截止的报名，就能从活动卡片找到主办方的入口。
+When you want to attend a talk, you usually remember the topic, not which e-mail held the registration link. CityUHK Events Hub turns the public events on the CityUHK Announcement Portal (CAP) into a single board. Browse by activity format, or check what is about to close, and follow the card to the organiser's own entry point.
 
-**语言** · 简体中文 | [English](README.en.md)
-**打开活动看板** · [English](https://canyonchen.github.io/CityUHK-Events-Hub/) · [简体中文](https://canyonchen.github.io/CityUHK-Events-Hub/?lang=zh-cn) · [繁體中文](https://canyonchen.github.io/CityUHK-Events-Hub/?lang=zh-hk)
-**演示视频** · [5–8 分钟录屏（Google Drive）](https://drive.google.com/file/d/1oFBAgpA1I60pdXBlYmYtq5BtrqFzQEjF/view?usp=sharing)
+**Language** · English | [简体中文](README.zh-CN.md)
+**Open the board** · [English](https://canyonchen.github.io/CityUHK-Events-Hub/) · [简体中文](https://canyonchen.github.io/CityUHK-Events-Hub/?lang=zh-cn) · [繁體中文](https://canyonchen.github.io/CityUHK-Events-Hub/?lang=zh-hk)
+**Demonstration video** · [5–8 minute screencast (Google Drive)](https://drive.google.com/file/d/1oFBAgpA1I60pdXBlYmYtq5BtrqFzQEjF/view?usp=sharing)
 
-## 找活动，也能办活动
+## Find an event, or host one
 
-- **学生**可以在同一张卡片上查看活动时间、主办方发布的海报和报名或投稿入口。看板每 12 小时尝试同步一次，并显示最近一次成功同步的时间。[城大公告平台](https://cap.cityu.edu.hk/)
-- **主办方**可以沿用公告里的报名表。需要分配座位时，也可以自托管票务应用。学生在同一用户端预留座位、查看订单和出示电子票，工作人员登录后台配置场次、票价和座位，并在入场时验票。
-- **想先体验选座？** 打开看板中带 `[Demo]` 的演出，可查看不同场次的座位图和各区上座率。线上示例只读，完整预订和出票流程在自托管应用中运行，付款采用模拟支付。
+- **Students** see the time, the poster published by the organiser, and the registration or submission entry on a single card. The board tries to synchronise every 12 hours and shows the time of the last successful sync. Source: [CityUHK Announcement Portal](https://cap.cityu.edu.hk/).
+- **Organisers** can keep the registration form they already publish in the announcement. When assigned seating is needed, they can self-host the ticketing application. Students reserve seats, review orders and present an e-ticket in the same user app; staff sign in to the admin console to configure performances, price tiers and seats, and to admit attendees at the door.
+- **Want to try seat selection first?** Open a performance tagged `[Demo]` on the board to see the seat map and per-section occupancy for different performances. The hosted example is read-only; the full booking and ticket-issuing flow runs in the self-hosted application, and payment is simulated.
 
-## 本地运行
+## Run locally
 
-只预览活动看板需要 Python。完整票务应用使用 Node.js 20+ 和 MariaDB，默认用户端在 `8080`，管理端在 `8081`，API 在 `3000`。
+Previewing the board alone needs Python. The full ticketing application uses Node.js 20+ and MariaDB; by default the user app is on `8080`, the admin console on `8081`, and the API on `3000`.
 
-**票务系统资源** · [安装与本地运行指南](docs/local-run-guide.md) · [票务 API 参考](docs/api-contract.md) · [GitHub 源码](https://github.com/CanyonChen/CityUHK-Events-Hub/tree/main)
+**Ticketing resources** · [Installation and local run guide](docs/local-run-guide.md) · [Ticketing API reference](docs/api-contract.md) · [Source on GitHub](https://github.com/CanyonChen/CityUHK-Events-Hub/tree/main)
 
-### 快速开始
+### Quick start
 
 ```sh
 docker compose up --build
 ```
 
-Windows 上也双击仓库根目录的 `Start-CityUHK Events Hub.bat`，需本机已装 Node.js 与 MariaDB/MySQL。
+On Windows you can also double-click `Start-CityUHK Events Hub.bat` in the repository root; it expects a local Node.js installation and a MariaDB or MySQL server.
 
-手动方式，三个终端：
+Manual setup uses three terminals:
 
 ```sh
 mysql -u root -p < database/schema.sql
@@ -40,74 +40,74 @@ cd web-user && npm ci && npm run serve
 cd web-admin && npm ci && npm run serve
 ```
 
-| 服务 | 地址 | 就绪判据 |
+| Service | URL | Ready when |
 | --- | --- | --- |
-| API | http://127.0.0.1:3000/health | 返回 `200` 且 `"db": "ok"` |
-| 用户端 | http://127.0.0.1:8080 | 页面可打开 |
-| 管理端 | http://127.0.0.1:8081 | 页面可打开 |
+| API | http://127.0.0.1:3000/health | returns `200` with `"db": "ok"` |
+| User app | http://127.0.0.1:8080 | the page loads |
+| Admin console | http://127.0.0.1:8081 | the page loads |
 
-Docker 下数据库映射到宿主机 `3307`；需要改端口或口令时把 `.env.docker.example` 复制为 `.env`；重置数据用 `docker compose down -v && docker compose up --build`。
+Under Docker the database is published on host port `3307`. Copy `.env.docker.example` to `.env` to change ports or credentials, and reset the data with `docker compose down -v && docker compose up --build`.
 
-### 管理员怎么登录？
+### How do I sign in as an administrator?
 
-1. 在 Windows 上双击仓库根目录的 `Start-CityUHK Events Hub.bat` 启动票务应用。
-2. 从活动看板导航选择 **管理员登录 → 打开本机管理后台**，或直接打开[本机登录页](http://127.0.0.1:8081/login)。[看板管理员入口](https://canyonchen.github.io/CityUHK-Events-Hub/admin/?lang=zh-cn)
-3. 使用本地演示账号 **`admin`** 和密码 **`Demo@1234`** 登录。打开 **Performances → Seats** 管理某个场次的座位，或打开 **Orders** 查看订单。仅体验验票可使用 `checker01`，密码相同。
+1. On Windows, double-click `Start-CityUHK Events Hub.bat` in the repository root to start the ticketing application.
+2. From the board navigation choose **Admin login → open the local admin console**, or open the [local sign-in page](http://127.0.0.1:8081/login) directly. [Board admin entry](https://canyonchen.github.io/CityUHK-Events-Hub/admin/?lang=zh-cn)
+3. Sign in with the local demo account **`admin`** and the password **`Demo@1234`**. Open **Performances → Seats** to manage the seats of a performance, or **Orders** to review orders. To try check-in only, use `checker01` with the same password.
 
-后台支持英文、简体中文和繁体中文。从看板进入时会沿用当前语言，登录前后均可切换。也可直接打开本机对应的登录页：[English](http://127.0.0.1:8081/login?lang=en) · [简体中文](http://127.0.0.1:8081/login?lang=zh-cn) · [繁體中文](http://127.0.0.1:8081/login?lang=zh-hk)。
+The admin console is available in English, Simplified Chinese and Traditional Chinese. The language is carried over when you arrive from the board, and can be switched before or after signing in. The local sign-in pages can also be opened directly: [English](http://127.0.0.1:8081/login?lang=en) · [简体中文](http://127.0.0.1:8081/login?lang=zh-cn) · [繁體中文](http://127.0.0.1:8081/login?lang=zh-hk).
 
-## 技术栈
+## Tech stack
 
-| 层次 | 技术 | 端口 |
+| Layer | Technology | Port |
 | --- | --- | --- |
-| 公开看板 | 静态 HTML/CSS/JS，GitHub Pages 发布 | 80（Pages） |
-| 用户端 / 管理端 | Vue 3.5 + Vue Router 4.5，Vite 5.4 构建 | `8080` / `8081` |
-| API | Node.js 20+、Express 4.21、`ws`、`mysql2`、`jsonwebtoken`、`bcryptjs` | `3000` |
-| 数据库 | MariaDB 10.11 或 MySQL 8.0+，InnoDB、`utf8mb4`，17 张表 | `3306`（Docker 映射 `3307`） |
-| 工具链 | Playwright 1.56.1、Python 3.10+、PowerShell 7 | — |
+| Public board | Static HTML/CSS/JS published by GitHub Pages | 80 (Pages) |
+| User app / Admin console | Vue 3.5 + Vue Router 4.5, built with Vite 5.4 | `8080` / `8081` |
+| API | Node.js 20+, Express 4.21, `ws`, `mysql2`, `jsonwebtoken`, `bcryptjs` | `3000` |
+| Database | MariaDB 10.11 or MySQL 8.0+, InnoDB, `utf8mb4`, 17 tables | `3306` (Docker: `3307`) |
+| Tooling | Playwright 1.56.1, Python 3.10+, PowerShell 7 | — |
 
-## 目录结构
+## Repository layout
 
 ```text
-pages/       公开看板（GitHub Pages）
-server/      Express API：路由、服务、SQL、测试
-web-user/    用户端：座位图、订单、票券
-web-admin/   管理端与验票台
-database/    schema.sql、seed.sql、迁移、校验工具
-scripts/     启动、集成检查、基准测试、CAP 同步
-docs/        架构、数据库设计、API 契约、各语言指南
-shared/      两个前端共用的 API 地址配置
-deploy/      Docker 与托管部署的 Nginx 配置
+pages/       public board published to GitHub Pages
+server/      Express API: routes, services, SQL, tests
+web-user/    buyer app: seat map, orders, tickets
+web-admin/   admin console and check-in desk
+database/    schema.sql, seed.sql, migrations, validators
+scripts/     setup, integration checks, benchmarks, CAP sync
+docs/        architecture, database design, API contract, guides
+shared/      API base configuration shared by both front ends
+deploy/      Nginx configuration for Docker and hosted deployment
 ```
 
-## 演示账号
+## Demo accounts
 
-本地种子数据专用，非生产凭据。
+Local seed data only; these are not production credentials.
 
-| 账号 | 角色 | 用途 |
+| Account | Role | Use |
 | --- | --- | --- |
-| `buyer01`–`buyer30` | 学生 | 选座、下单、支付、电子票 |
-| `admin` | 管理员 | 活动、场次、票价、座位、订单、退款、报表 |
-| `checker01`–`checker03` | 验票人员 | 仅对已授权场次验票 |
+| `buyer01`–`buyer30` | Student | Seat selection, orders, payment, e-tickets |
+| `admin` | Administrator | Events, performances, price tiers, seats, orders, refunds, reporting |
+| `checker01`–`checker03` | Door staff | Check-in for assigned performances only |
 
-密码统一为 `Demo@1234`。
+Password for all accounts: `Demo@1234`.
 
-## 开发文档
+## Developer documentation
 
-| 想了解什么 | 从哪里开始 |
+| What you want to know | Where to start |
 | --- | --- |
-| 公告来源、活动分类与刷新 | [看板代码](pages/) · [CAP 同步脚本](scripts/sync_cap.py) · [发布流程](.github/workflows/cityuhk-events-hub-pages.yml) |
-| 票务系统各部分如何协作 | [架构图](docs/system-architecture.svg) · [用户端](web-user/) · [管理端](web-admin/) · [API 服务](server/) |
-| 数据表、关系与约束 | [数据库设计](docs/database-design.md) |
-| 需求与范围 | [需求说明](docs/requirements-spec.md) |
-| 验证功能或复现基准 | [脚本指南](scripts/README.md) |
+| Announcement source, event categories and refresh | [Board code](pages/) · [CAP sync script](scripts/sync_cap.py) · [Deployment workflow](.github/workflows/cityuhk-events-hub-pages.yml) |
+| How the parts of the ticketing system work together | [Architecture diagram](docs/system-architecture.svg) · [User app](web-user/) · [Admin console](web-admin/) · [API service](server/) |
+| Tables, relationships and constraints | [Database design](docs/database-design.md) |
+| Requirements and scope | [Requirements specification](docs/requirements-spec.md) |
+| Verify a feature or reproduce a benchmark | [Script guide](scripts/README.md) |
 
-## 验证与基准
+## Verification and benchmarks
 
-- `server/` 下 `npm test`：资金状态与归属回归、安全、日期处理。
-- `./scripts/dev.ps1` 启动全套；`./scripts/smoke.ps1`、`orders_check.ps1`、`admin_check.ps1` 覆盖鉴权、预留/支付/出票与后台操作。
-- `node scripts/benchmark_setup.js` 后用 `benchmark.js baseline|indexes|tuned|drop` 对比查询耗时与计划。
+- `npm test` in `server/`: financial state and ownership regressions, security, date handling.
+- `./scripts/dev.ps1` starts everything; `./scripts/smoke.ps1`, `orders_check.ps1` and `admin_check.ps1` cover authentication, reservation/payment/ticket issuing and admin operations.
+- Run `node scripts/benchmark_setup.js`, then `benchmark.js baseline|indexes|tuned|drop` to compare timings and query plans.
 
-基准库（100 场次、20,000 座位、10,000 订单）实测：后台订单分页 25 并发下平均 526.74 ms → 26.63 ms（P95 590.31 → 33.51 ms），销售统计 260.05 → 73.15 ms。详见[数据库优化记录](docs/database-optimization-efficiency_almost.md)。
+On the benchmark database (100 performances, 20,000 seats, 10,000 orders), admin order pagination went from 526.74 ms to 26.63 ms average at 25 concurrent clients (P95 590.31 → 33.51 ms), and the sales statistics query from 260.05 ms to 73.15 ms. Method and full tables: [database optimisation](docs/database-optimization-efficiency_almost.md).
 
-项目代码采用 [MIT 许可证](LICENSE)。
+The project code is released under the [MIT licence](LICENSE).
